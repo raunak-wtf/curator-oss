@@ -6,6 +6,7 @@ import { isDaytonaConfigured } from "@/lib/daytona";
 import { getPerformanceArchitectureMetadata } from "@/lib/feature-flags";
 import { isStorageConfigured } from "@/lib/storage";
 import { isDatabaseConfigured } from "@/lib/store";
+import { isTemporalConfigured, isTemporalEnabled } from "@/lib/temporal/config";
 
 export async function GET() {
   return Response.json({
@@ -19,6 +20,10 @@ export async function GET() {
       storage: isStorageConfigured,
       cloudDatabase: isNeonApiConfigured(),
       cloudStorage: isBucketlineConfigured(),
+      temporal: {
+        enabled: isTemporalEnabled(),
+        configured: isTemporalConfigured(),
+      },
     },
   });
 }

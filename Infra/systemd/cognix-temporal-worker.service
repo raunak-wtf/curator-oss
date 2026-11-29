@@ -1,0 +1,19 @@
+[Unit]
+Description=Cognix Temporal Agent and Publishing Workers
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/cognix/app
+EnvironmentFile=/opt/cognix/app/.env.production
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/npm run temporal:worker
+Restart=always
+RestartSec=5
+TimeoutStopSec=120
+KillSignal=SIGTERM
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

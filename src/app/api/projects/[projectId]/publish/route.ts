@@ -6,6 +6,11 @@ import { domainView, isReservedPublishSlug } from "@/lib/domains";
 import { errorResponse, notFound } from "@/lib/http";
 import { publishedAppUrl } from "@/lib/publish-url";
 import {
+  cancelPublishProjectWorkflow,
+  startPublishProjectWorkflow,
+} from "@/lib/temporal/client";
+import { isTemporalEnabled } from "@/lib/temporal/config";
+import {
   createMessage,
   getProject,
   getProjectByPublishSlug,
@@ -99,7 +104,8 @@ export async function POST(request: Request, context: Context) {
       return Response.json({ error: "That address is already taken. Choose another slug." }, { status: 409 });
     }
 
-    if (publishJobs.has(project.id)) {
+    const temporalEnabled = isTemporalEnabled();
+    if ((temporalEnabled && project.status === "publishing") || (!temporalEnabled && publishJobs.has(project.id))) {
       return Response.json(
         { project, url: publishedAppUrl(request, slug), publishing: true },
         { status: 202 },
@@ -111,13 +117,34 @@ export async function POST(request: Request, context: Context) {
       status: "publishing",
     });
     if (!queued) return notFound();
-    startPublishJob(project, slug);
+    let temporalWorkflow: { workflowId: string; runId: string } | undefined;
+    if (temporalEnabled) {
+      try {
+        temporalWorkflow = await startPublishProjectWorkflow({
+          projectId: project.id,
+          ownerId: project.ownerId,
+          slug,
+          previousPublishSlug: project.publishSlug,
+          previousPublishedAt: project.publishedAt,
+        });
+      } catch (error) {
+        await updateProject(project.id, project.ownerId, {
+          publishSlug: project.publishedAt ? project.publishSlug : null,
+          publishedAt: project.publishedAt,
+          status: project.publishedAt ? "published" : project.previewUrl ? "ready" : "error",
+        }).catch(() => undefined);
+        throw error;
+      }
+    } else {
+      startPublishJob(project, slug);
+    }
     return Response.json(
       {
         project: queued,
         url: publishedAppUrl(request, slug),
         domains: (await listProjectDomains(project.id)).map(domainView),
         publishing: true,
+        ...(temporalWorkflow ? { workflowId: temporalWorkflow.workflowId } : {}),
       },
       { status: 202 },
     );
@@ -136,6 +163,9 @@ export async function DELETE(request: Request, context: Context) {
     const { projectId } = await context.params;
     const project = await getProject(projectId, viewer.id);
     if (!project) return notFound();
+    if (isTemporalEnabled() && project.status === "publishing") {
+      await cancelPublishProjectWorkflow(project.id).catch(() => undefined);
+    }
     await stopPublishedApp(project);
     const updated = await updateProject(project.id, viewer.id, {
       publishedAt: null,

@@ -32,6 +32,7 @@ Every project runs inside its own isolated Linux container with real terminal ex
 | **Visual Point-and-Click Editing** | **Yes (Built-in)** | Yes | Varies | Live DOM inspector (`__cognix_visual_edit.js`) for direct style/copy/Tailwind edits + live CSS variable **Theme Studio** (`src/lib/direct-visual-edit.ts`) |
 | **GitHub Integration** | **Yes (Two-Way + Bot)** | Yes | Yes | GitHub OAuth & GitHub App sync, repo creation, branches, push/pull conflict checks, AI commit messages & `<app>[bot]` co-authored commits (`src/lib/github/`) |
 | **One-Click Deployment** | **Yes (Zero-Downtime)** | Yes | Yes | Dedicated production build & runtime on port `3001`, `<slug>.<domain>` URLs, custom domains, On-Demand TLS & scale-to-zero auto-wake |
+| **Durable Execution** | **Yes (Temporal Cloud)** | Proprietary | Proprietary | Durable agent runs, replayable event streams, automatic browser reconnects, isolated agent/publish queues, retry-safe billing, and background production publishing |
 | **Team Collaboration & Sharing** | **Yes** | Yes / Plans | Yes / Plans | Email-verified private preview invites (`/auth?key=…`), 24h passcode-protected public previews, 1-click **Public Remix** (`/remix/[projectId]`) & `/skill` library |
 | **Integrated Billing & Credits** | **Yes (Built-in)** | Proprietary | Proprietary | **Dodo Payments** subscriptions, Standard Webhooks, effort-based credit reservation/rollover ledger & `/admin` operator console (`src/lib/billing/dodo.ts`) |
 | **Production Monitoring & Logs** | **Yes (Built-in)** | Basic | Vercel Plans | Cookieless edge analytics (views, unique visitors, paths, referrers, devices) + persistent browser/network/SSR runtime error console (`src/lib/preview-console.ts`) |
@@ -55,6 +56,10 @@ Every project runs inside its own isolated Linux container with real terminal ex
   - Drag-and-drop up to 10 files per prompt (PNG, JPEG, WebP, GIF, PDF, Markdown, JSON, plain text up to 15 MB), stored privately in Google Cloud Storage, staged into the Daytona workspace, and streamed to vision-capable models.
 - **Build Checkpoints & 1-Click Restore**:
   - Every build turn snapshots touched file paths, line additions/deletions, unified/split diffs (`@pierre/diffs`), and supports 1-click rollback (`/api/projects/[projectId]/checkpoints/[messageId]/restore`).
+- **Temporal Durable Execution**:
+  - With `COGNIX_TEMPORAL_ENABLED=true`, the API stores an opaque run record, starts a Temporal Workflow, and streams events from an append-only database log. A dropped stream reconnects from its last event cursor; closing or refreshing the browser does not stop the build, and the workspace follows the persisted run to completion.
+  - Prompts, source files, tool output, and provider secrets never enter Temporal history. Workers receive only run IDs and reconstruct authorized context from Cognix storage. Credit settlement uses the run UUID as an idempotency key so Activity replay cannot charge twice.
+  - Agent runs and production publishing use separate task queues and concurrency limits. The legacy in-process runner remains available as a rollback path while the feature flag is off.
 
 ### 2. Native Design Intelligence & Golden Frontend Scaffold
 - **Automatic, Contextual Activation**:
@@ -196,6 +201,7 @@ flowchart TB
 - **Auth0** Regular Web Application credentials
 - **Daytona** API key (`DAYTONA_API_KEY`)
 - Any **OpenAI-compatible** Chat Completions API key (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`)
+- **Temporal Cloud** namespace/API key for durable production execution, or a local Temporal dev server
 
 ### Quickstart
 
@@ -211,8 +217,9 @@ cp .env.example .env.local
 # 3. Push the Drizzle schema to Neon PostgreSQL
 npm run db:push
 
-# 4. Start the local development server (configured with 128 KB max HTTP header size for large sessions)
+# 4. Start the app and Temporal worker in separate terminals
 npm run dev
+npm run temporal:worker
 ```
 
 Open [http://localhost:3000](http://localhost:3000).
@@ -233,6 +240,19 @@ All secrets remain strictly server-side (`AGENTS.md`). Never expose provider key
 | `AUTH0_SECRET` | Yes | 64-character hex secret (`openssl rand -hex 32`) |
 | `DATABASE_URL` | Recommended | Host Neon PostgreSQL connection URI (`?sslmode=require`) |
 | `COGNIX_SECRETS_KEY` | Yes (for Cloud/Git) | 32-byte base64 key (`openssl rand -base64 32`) for AES-256-GCM secret encryption at rest |
+
+### Temporal Durable Jobs
+| Variable | Required | Description |
+| :--- | :---: | :--- |
+| `COGNIX_TEMPORAL_ENABLED` | Production | Enables durable agent and publishing routes after the migration and worker are deployed (`false` by default) |
+| `TEMPORAL_ADDRESS` | When enabled | Temporal Cloud API-key gRPC endpoint (for example `us-east-1.aws.api.temporal.io:7233`) or local `127.0.0.1:7233` |
+| `TEMPORAL_NAMESPACE` | When enabled | Temporal namespace ID |
+| `TEMPORAL_API_KEY` | Cloud | Server-only Temporal Cloud API key; never expose it through `NEXT_PUBLIC_*` or generated sandboxes |
+| `TEMPORAL_TLS` | Cloud | Set `true` for Temporal Cloud; inferred when an API key is present |
+| `TEMPORAL_AGENT_TASK_QUEUE` | Optional | Agent Workflow queue; defaults to `cognix-agent-runs` |
+| `TEMPORAL_PUBLISH_TASK_QUEUE` | Optional | Publishing Workflow queue; defaults to `cognix-publish-jobs` |
+| `TEMPORAL_MAX_CONCURRENT_AGENT_RUNS` | Optional | Worker-side agent concurrency; defaults to `4` |
+| `TEMPORAL_MAX_CONCURRENT_PUBLISH_JOBS` | Optional | Worker-side publishing concurrency; defaults to `2` |
 
 ### AI Coding Model & Attachments
 | Variable | Required | Description |
@@ -318,6 +338,8 @@ npm test             # Run the full Vitest unit & integration suite
 npm run build        # Compile & type-check optimized production build
 npm run db:generate  # Generate Drizzle SQL migrations after schema edits
 npm run db:push      # Push schema directly to Neon PostgreSQL
+npm run temporal:worker      # Run the production Temporal workers
+npm run temporal:worker:dev  # Run workers with source watching
 ```
 
 ---

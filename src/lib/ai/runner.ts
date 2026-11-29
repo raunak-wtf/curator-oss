@@ -213,11 +213,13 @@ export async function runAgent(input: {
   chatMode?: BuildChatMode;
   /** Pre-reserved credit hold in hundredths to settle at completion or refund on pre-LLM error. */
   reservedCreditsHundredths?: number;
+  /** Stable orchestration id used to make telemetry and credit settlement replay-safe. */
+  durableRunId?: string;
   emit: Emit;
 }) {
   const { emit, prompt } = input;
   const runStartedAt = Date.now();
-  const runMetricId = crypto.randomUUID();
+  const runMetricId = input.durableRunId ?? crypto.randomUUID();
   const runPerformance = createRunPerformanceTracker(runStartedAt);
   runPerformance.setArchitecture(getPerformanceArchitectureMetadata());
   runPerformance.enterStage("sandbox", runStartedAt);
@@ -627,6 +629,7 @@ export async function runAgent(input: {
     });
     const totalTokens = totalPromptTokens + totalCompletionTokens;
     await recordCreditUsage({
+      ...(input.durableRunId ? { idempotencyKey: input.durableRunId } : {}),
       userId: project.ownerId,
       projectId: project.id,
       messageId,

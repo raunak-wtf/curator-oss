@@ -468,6 +468,57 @@ export type AgentEvent =
     }
   | { type: "error"; message: string };
 
+export type AgentRunStatus =
+  | "queued"
+  | "running"
+  | "waiting_for_approval"
+  | "completed"
+  | "failed"
+  | "cancel_requested"
+  | "cancelled";
+
+/**
+ * Durable input stored outside Temporal history. The prompt remains in the user message so
+ * workflow histories contain identifiers and orchestration state, not customer source text.
+ */
+export type AgentRunInput = {
+  attachmentIds: string[];
+  visualSelections: VisualElementSelection[];
+  skillNames: string[];
+  approvalMode: ApprovalMode;
+  chatMode: BuildChatMode;
+};
+
+export type AgentRun = {
+  id: string;
+  projectId: string;
+  ownerId: string;
+  userMessageId: string | null;
+  temporalWorkflowId: string;
+  temporalRunId: string | null;
+  status: AgentRunStatus;
+  mode: "build" | "plan" | "security";
+  input: AgentRunInput;
+  reservedCreditsHundredths: number;
+  attempt: number;
+  error: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  cancelRequestedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AgentRunEvent = {
+  id: number;
+  runId: string;
+  event: AgentEvent;
+  createdAt: string;
+};
+
+/** Events streamed from durable storage carry a replay cursor and run identifier. */
+export type AgentStreamEvent = AgentEvent & { eventId?: number; runId?: string };
+
 /** Who started a terminal command: the agent's run_command tool, or Cognix's own install and server steps. */
 export type TerminalCommandSource = "agent" | "system";
 

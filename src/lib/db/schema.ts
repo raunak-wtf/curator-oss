@@ -4,15 +4,19 @@ import {
   integer,
   jsonb,
   pgTable,
+  serial,
   text,
   timestamp,
   unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import type {
   AgentApprovalDecision,
   AgentApprovalItem,
+  AgentEvent,
+  AgentRunInput,
   AgentRunPerformance,
   GitSyncStatus,
   ProjectMode,
@@ -280,6 +284,59 @@ export const agentApprovals = pgTable(
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   },
   (table) => [index("agent_approvals_project_status_idx").on(table.projectId, table.status)],
+);
+
+/**
+ * Durable agent-run control plane. The prompt itself remains in `messages`; this row stores
+ * only orchestration metadata and the IDs needed by the Temporal worker to reconstruct input.
+ */
+export const agentRuns = pgTable(
+  "agent_runs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    userMessageId: uuid("user_message_id").references(() => messages.id, { onDelete: "set null" }),
+    temporalWorkflowId: text("temporal_workflow_id").notNull(),
+    temporalRunId: text("temporal_run_id"),
+    status: text("status").default("queued").notNull(),
+    mode: text("mode").default("build").notNull(),
+    input: jsonb("input").$type<AgentRunInput>().notNull(),
+    reservedCreditsHundredths: integer("reserved_credits_hundredths").default(0).notNull(),
+    attempt: integer("attempt").default(0).notNull(),
+    error: text("error"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    cancelRequestedAt: timestamp("cancel_requested_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("agent_runs_temporal_workflow_unique").on(table.temporalWorkflowId),
+    uniqueIndex("agent_runs_one_active_project_unique")
+      .on(table.projectId)
+      .where(sql`${table.status} IN ('queued', 'running', 'waiting_for_approval', 'cancel_requested')`),
+    index("agent_runs_project_status_idx").on(table.projectId, table.status),
+    index("agent_runs_owner_created_idx").on(table.ownerId, table.createdAt),
+  ],
+);
+
+/** Append-only, replayable NDJSON stream for a durable agent run. */
+export const agentRunEvents = pgTable(
+  "agent_run_events",
+  {
+    id: serial("id").primaryKey(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => agentRuns.id, { onDelete: "cascade" }),
+    event: jsonb("event").$type<AgentEvent>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("agent_run_events_run_id_id_idx").on(table.runId, table.id)],
 );
 
 

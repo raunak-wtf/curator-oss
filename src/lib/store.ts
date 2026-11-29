@@ -1,11 +1,13 @@
 import { encryptSecret, decryptSecret } from './secrets-crypto';
-import { and, asc, desc, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import * as dbModule from "./db";
 const { db } = dbModule;
 export const isDatabaseConfigured = Boolean(dbModule.isDatabaseConfigured);
 import {
   agentApprovals,
+  agentRunEvents,
   agentRunMetrics,
+  agentRuns,
   attachments,
   billingWebhookEvents,
   creditUsageEvents,
@@ -47,9 +49,14 @@ import type {
   AgentApprovalDecision,
   AgentApprovalItem,
   AgentApprovalRequest,
+  AgentEvent,
+  AgentRun,
+  AgentRunEvent,
+  AgentRunInput,
   AgentRunMetric,
   AgentRunMetricStatus,
   AgentRunPerformance,
+  AgentRunStatus,
   AnalyticsDevice,
   AnalyticsEventRecord,
   Attachment,
@@ -132,6 +139,9 @@ type MemoryStore = {
   subscriptions?: UserSubscription[];
   creditUsageEvents?: CreditUsageEvent[];
   agentRunMetrics?: AgentRunMetric[];
+  agentRuns?: AgentRun[];
+  agentRunEvents?: AgentRunEvent[];
+  nextAgentRunEventId?: number;
   webhookEvents?: Set<string>;
   projects: Project[];
   messages: Message[];
@@ -176,6 +186,9 @@ memory.users ??= [];
 memory.subscriptions ??= [];
 memory.creditUsageEvents ??= [];
 memory.agentRunMetrics ??= [];
+memory.agentRuns ??= [];
+memory.agentRunEvents ??= [];
+memory.nextAgentRunEventId ??= 1;
 memory.webhookEvents ??= new Set<string>();
 memory.domains ??= [];
 memory.repositoryCache ??= new Map();
@@ -1556,6 +1569,295 @@ export async function getPendingAgentApproval(projectId: string, ownerId: string
   return row ? { id: row.id, items: row.items, createdAt: row.createdAt.toISOString() } : null;
 }
 
+// ── Durable agent runs (Temporal control plane) ─────────────────────────────────────
+
+const ACTIVE_AGENT_RUN_STATUSES: AgentRunStatus[] = [
+  "queued",
+  "running",
+  "waiting_for_approval",
+  "cancel_requested",
+];
+
+function normalizeAgentRunStatus(value: string): AgentRunStatus {
+  if (
+    value === "running" ||
+    value === "waiting_for_approval" ||
+    value === "completed" ||
+    value === "failed" ||
+    value === "cancel_requested" ||
+    value === "cancelled"
+  ) {
+    return value;
+  }
+  return "queued";
+}
+
+function mapAgentRun(row: typeof agentRuns.$inferSelect): AgentRun {
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    ownerId: row.ownerId,
+    userMessageId: row.userMessageId ?? null,
+    temporalWorkflowId: row.temporalWorkflowId,
+    temporalRunId: row.temporalRunId ?? null,
+    status: normalizeAgentRunStatus(row.status),
+    mode: row.mode === "plan" || row.mode === "security" ? row.mode : "build",
+    input: row.input,
+    reservedCreditsHundredths: row.reservedCreditsHundredths,
+    attempt: row.attempt,
+    error: row.error ?? null,
+    startedAt: row.startedAt?.toISOString() ?? null,
+    completedAt: row.completedAt?.toISOString() ?? null,
+    cancelRequestedAt: row.cancelRequestedAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function mapAgentRunEvent(row: typeof agentRunEvents.$inferSelect): AgentRunEvent {
+  return {
+    id: row.id,
+    runId: row.runId,
+    event: row.event,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export async function createAgentRun(input: {
+  id?: string;
+  projectId: string;
+  ownerId: string;
+  userMessageId: string | null;
+  temporalWorkflowId: string;
+  mode: "build" | "plan" | "security";
+  input: AgentRunInput;
+  reservedCreditsHundredths: number;
+}): Promise<AgentRun> {
+  const id = input.id ?? crypto.randomUUID();
+  const now = new Date();
+  const run: AgentRun = {
+    id,
+    projectId: input.projectId,
+    ownerId: input.ownerId,
+    userMessageId: input.userMessageId,
+    temporalWorkflowId: input.temporalWorkflowId,
+    temporalRunId: null,
+    status: "queued",
+    mode: input.mode,
+    input: structuredClone(input.input),
+    reservedCreditsHundredths: Math.max(0, Math.trunc(input.reservedCreditsHundredths)),
+    attempt: 0,
+    error: null,
+    startedAt: null,
+    completedAt: null,
+    cancelRequestedAt: null,
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  };
+
+  if (!db) {
+    memory.agentRuns ??= [];
+    memory.agentRuns.push(run);
+    return structuredClone(run);
+  }
+
+  const [row] = await db
+    .insert(agentRuns)
+    .values({
+      id: run.id,
+      projectId: run.projectId,
+      ownerId: run.ownerId,
+      userMessageId: run.userMessageId,
+      temporalWorkflowId: run.temporalWorkflowId,
+      status: run.status,
+      mode: run.mode,
+      input: run.input,
+      reservedCreditsHundredths: run.reservedCreditsHundredths,
+    })
+    .returning();
+  return mapAgentRun(row);
+}
+
+export async function getAgentRun(id: string, ownerId?: string): Promise<AgentRun | null> {
+  if (!db) {
+    const found = (memory.agentRuns ?? []).find(
+      (run) => run.id === id && (ownerId === undefined || run.ownerId === ownerId),
+    );
+    return found ? structuredClone(found) : null;
+  }
+  const predicates = [eq(agentRuns.id, id)];
+  if (ownerId !== undefined) predicates.push(eq(agentRuns.ownerId, ownerId));
+  const [row] = await db.select().from(agentRuns).where(and(...predicates)).limit(1);
+  return row ? mapAgentRun(row) : null;
+}
+
+export async function getActiveAgentRunForProject(
+  projectId: string,
+  ownerId: string,
+): Promise<AgentRun | null> {
+  if (!db) {
+    const found = [...(memory.agentRuns ?? [])]
+      .reverse()
+      .find(
+        (run) =>
+          run.projectId === projectId &&
+          run.ownerId === ownerId &&
+          ACTIVE_AGENT_RUN_STATUSES.includes(run.status),
+      );
+    return found ? structuredClone(found) : null;
+  }
+  const [row] = await db
+    .select()
+    .from(agentRuns)
+    .where(
+      and(
+        eq(agentRuns.projectId, projectId),
+        eq(agentRuns.ownerId, ownerId),
+        inArray(agentRuns.status, ACTIVE_AGENT_RUN_STATUSES),
+      ),
+    )
+    .orderBy(desc(agentRuns.createdAt))
+    .limit(1);
+  return row ? mapAgentRun(row) : null;
+}
+
+export async function updateAgentRun(
+  id: string,
+  patch: Partial<
+    Pick<
+      AgentRun,
+      | "temporalRunId"
+      | "status"
+      | "attempt"
+      | "error"
+      | "startedAt"
+      | "completedAt"
+      | "cancelRequestedAt"
+    >
+  >,
+): Promise<AgentRun | null> {
+  const now = new Date();
+  const sanitized = {
+    ...patch,
+    ...(patch.error !== undefined ? { error: patch.error?.slice(0, 500) ?? null } : {}),
+    ...(patch.attempt !== undefined ? { attempt: Math.max(0, Math.trunc(patch.attempt)) } : {}),
+    updatedAt: now.toISOString(),
+  };
+  if (!db) {
+    const index = (memory.agentRuns ?? []).findIndex((run) => run.id === id);
+    if (index < 0) return null;
+    memory.agentRuns![index] = { ...memory.agentRuns![index], ...sanitized };
+    return structuredClone(memory.agentRuns![index]);
+  }
+
+  const [row] = await db
+    .update(agentRuns)
+    .set({
+      ...(patch.temporalRunId !== undefined ? { temporalRunId: patch.temporalRunId } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.attempt !== undefined ? { attempt: Math.max(0, Math.trunc(patch.attempt)) } : {}),
+      ...(patch.error !== undefined ? { error: patch.error?.slice(0, 500) ?? null } : {}),
+      ...(patch.startedAt !== undefined
+        ? { startedAt: patch.startedAt ? new Date(patch.startedAt) : null }
+        : {}),
+      ...(patch.completedAt !== undefined
+        ? { completedAt: patch.completedAt ? new Date(patch.completedAt) : null }
+        : {}),
+      ...(patch.cancelRequestedAt !== undefined
+        ? { cancelRequestedAt: patch.cancelRequestedAt ? new Date(patch.cancelRequestedAt) : null }
+        : {}),
+      updatedAt: now,
+    })
+    .where(eq(agentRuns.id, id))
+    .returning();
+  return row ? mapAgentRun(row) : null;
+}
+
+export async function appendAgentRunEvent(runId: string, event: AgentEvent): Promise<AgentRunEvent> {
+  if (!db) {
+    memory.agentRunEvents ??= [];
+    memory.nextAgentRunEventId ??= 1;
+    const stored: AgentRunEvent = {
+      id: memory.nextAgentRunEventId++,
+      runId,
+      event: structuredClone(event),
+      createdAt: new Date().toISOString(),
+    };
+    memory.agentRunEvents.push(stored);
+    return structuredClone(stored);
+  }
+  const [row] = await db.insert(agentRunEvents).values({ runId, event }).returning();
+  return mapAgentRunEvent(row);
+}
+
+export async function listAgentRunEvents(
+  runId: string,
+  afterId = 0,
+  limit = 200,
+): Promise<AgentRunEvent[]> {
+  const safeAfterId = Math.max(0, Math.trunc(afterId));
+  const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit)));
+  if (!db) {
+    return (memory.agentRunEvents ?? [])
+      .filter((event) => event.runId === runId && event.id > safeAfterId)
+      .sort((left, right) => left.id - right.id)
+      .slice(0, safeLimit)
+      .map((event) => structuredClone(event));
+  }
+  const rows = await db
+    .select()
+    .from(agentRunEvents)
+    .where(and(eq(agentRunEvents.runId, runId), gt(agentRunEvents.id, safeAfterId)))
+    .orderBy(asc(agentRunEvents.id))
+    .limit(safeLimit);
+  return rows.map(mapAgentRunEvent);
+}
+
+export async function getLatestAgentRunEvent(runId: string): Promise<AgentRunEvent | null> {
+  if (!db) {
+    const found = [...(memory.agentRunEvents ?? [])]
+      .reverse()
+      .find((event) => event.runId === runId);
+    return found ? structuredClone(found) : null;
+  }
+  const [row] = await db
+    .select()
+    .from(agentRunEvents)
+    .where(eq(agentRunEvents.runId, runId))
+    .orderBy(desc(agentRunEvents.id))
+    .limit(1);
+  return row ? mapAgentRunEvent(row) : null;
+}
+
+export async function requestAgentRunCancellation(id: string, ownerId: string): Promise<AgentRun | null> {
+  const now = new Date();
+  if (!db) {
+    const index = (memory.agentRuns ?? []).findIndex(
+      (run) => run.id === id && run.ownerId === ownerId && ACTIVE_AGENT_RUN_STATUSES.includes(run.status),
+    );
+    if (index < 0) return null;
+    memory.agentRuns![index] = {
+      ...memory.agentRuns![index],
+      status: "cancel_requested",
+      cancelRequestedAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+    return structuredClone(memory.agentRuns![index]);
+  }
+  const [row] = await db
+    .update(agentRuns)
+    .set({ status: "cancel_requested", cancelRequestedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(agentRuns.id, id),
+        eq(agentRuns.ownerId, ownerId),
+        inArray(agentRuns.status, ACTIVE_AGENT_RUN_STATUSES),
+      ),
+    )
+    .returning();
+  return row ? mapAgentRun(row) : null;
+}
+
 
 export async function recordProjectAnalyticsEvents(events: AnalyticsEventRecord[]): Promise<number> {
   if (!events.length) return 0;
@@ -2192,6 +2494,8 @@ export async function refundReservedCredits(userId: string, reservedHundredths: 
 }
 
 export async function recordCreditUsage(input: {
+  /** Stable Temporal run id. Replays return the existing ledger entry without charging twice. */
+  idempotencyKey?: string;
   userId: string;
   projectId: string | null;
   messageId: string | null;
@@ -2229,8 +2533,12 @@ export async function recordCreditUsage(input: {
   if (!db) {
     memory.creditUsageEvents ??= [];
     memory.subscriptions ??= [];
+    if (input.idempotencyKey) {
+      const existing = memory.creditUsageEvents.find((item) => item.id === input.idempotencyKey);
+      if (existing) return existing;
+    }
     const event: CreditUsageEvent = {
-      id: crypto.randomUUID(),
+      id: input.idempotencyKey ?? crypto.randomUUID(),
       userId: input.userId,
       projectId: input.projectId,
       messageId: input.messageId,
@@ -2264,10 +2572,11 @@ export async function recordCreditUsage(input: {
     return event;
   }
 
-  const [insertedEvents] = await db.batch([
-    db
+  return db.transaction(async (tx) => {
+    const insertedEvents = await tx
       .insert(creditUsageEvents)
       .values({
+        ...(input.idempotencyKey ? { id: input.idempotencyKey } : {}),
         userId: input.userId,
         projectId: input.projectId,
         messageId: input.messageId,
@@ -2285,8 +2594,19 @@ export async function recordCreditUsage(input: {
         creditsHundredths: safeCredits,
         description: input.description.slice(0, 300),
       })
-      .returning(),
-    db
+      .onConflictDoNothing({ target: creditUsageEvents.id })
+      .returning();
+    if (insertedEvents.length === 0 && input.idempotencyKey) {
+      const [existing] = await tx
+        .select()
+        .from(creditUsageEvents)
+        .where(eq(creditUsageEvents.id, input.idempotencyKey))
+        .limit(1);
+      if (existing) return mapCreditUsageEvent(existing);
+      throw new Error("Could not resolve the idempotent credit ledger entry.");
+    }
+
+    await tx
       .insert(userSubscriptions)
       .values({
         userId: input.userId,
@@ -2308,10 +2628,10 @@ export async function recordCreditUsage(input: {
           lifetimeCreditsUsedHundredths: sql`${userSubscriptions.lifetimeCreditsUsedHundredths} + ${safeCredits}`,
           updatedAt: now,
         },
-      }),
-  ]);
+      });
 
-  return mapCreditUsageEvent(insertedEvents[0]);
+    return mapCreditUsageEvent(insertedEvents[0]);
+  });
 }
 
 /**

@@ -4,16 +4,25 @@ import { runAgent } from "@/lib/ai/runner";
 import { errorResponse, notFound } from "@/lib/http";
 import { SKILLS_PER_PROMPT, skillReferences } from "@/lib/skills";
 import {
+  createAgentRun,
   createMessage,
   getAttachment,
+  getActiveAgentRunForProject,
+  getAgentRun,
   getProject,
   getSkillsByNames,
+  isDatabaseConfigured,
+  listAgentRunEvents,
   listMessages,
   refundReservedCredits,
+  requestAgentRunCancellation,
   reserveUserAgentCredits,
+  updateAgentRun,
   updateProject,
 } from "@/lib/store";
-import type { AgentEvent, Attachment } from "@/lib/types";
+import { cancelAgentRunWorkflow, startAgentRunWorkflow } from "@/lib/temporal/client";
+import { isTemporalEnabled } from "@/lib/temporal/config";
+import type { AgentEvent, AgentRunStatus, Attachment, Message } from "@/lib/types";
 import { visualSelectionsSchema } from "@/lib/visual-edit";
 
 export const runtime = "nodejs";
@@ -30,6 +39,80 @@ const activeProjectRuns =
 const RUN_LOCK_MAX_AGE_MS = 16 * 60_000;
 
 type Context = { params: Promise<{ projectId: string }> };
+
+const TERMINAL_RUN_STATUSES = new Set<AgentRunStatus>(["completed", "failed", "cancelled"]);
+
+function durableAgentStream(request: Request, runId: string) {
+  const encoder = new TextEncoder();
+  const url = new URL(request.url);
+  let afterId = Math.max(0, Number.parseInt(url.searchParams.get("after") || "0", 10) || 0);
+  let stopped = false;
+  let lastHeartbeatAt = 0;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const enqueue = (event: Record<string, unknown>) => {
+        if (stopped) return;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        } catch {
+          stopped = true;
+        }
+      };
+      const close = () => {
+        if (stopped) return;
+        stopped = true;
+        try {
+          controller.close();
+        } catch {
+          // The browser may disconnect while the durable Workflow continues.
+        }
+      };
+      const pump = async () => {
+        try {
+          while (!stopped) {
+            const events = await listAgentRunEvents(runId, afterId, 200);
+            for (const stored of events) {
+              afterId = stored.id;
+              enqueue({ ...stored.event, eventId: stored.id, runId });
+            }
+            if (events.length === 200) continue;
+
+            const run = await getAgentRun(runId);
+            if (!run || TERMINAL_RUN_STATUSES.has(run.status)) {
+              close();
+              return;
+            }
+            if (Date.now() - lastHeartbeatAt >= 10_000) {
+              lastHeartbeatAt = Date.now();
+              enqueue({ type: "heartbeat", at: new Date().toISOString(), runId });
+            }
+            await new Promise((resolve) => setTimeout(resolve, 750));
+          }
+        } catch (error) {
+          enqueue({ type: "error", message: agentErrorMessage(error), runId });
+          close();
+        }
+      };
+      request.signal.addEventListener("abort", () => {
+        stopped = true;
+      }, { once: true });
+      void pump();
+    },
+    cancel() {
+      stopped = true;
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store, no-cache, no-transform",
+      "X-Accel-Buffering": "no",
+      "X-Cognix-Agent-Run-Id": runId,
+    },
+  });
+}
 
 function agentErrorMessage(error: unknown) {
   const status = typeof error === "object" && error && "status" in error ? Number(error.status) : undefined;
@@ -59,10 +142,23 @@ export async function POST(request: Request, context: Context) {
     const project = await getProject(projectId, viewer.id);
     if (!project) return notFound();
 
-    const existingStartedAt = activeProjectRuns.get(project.id);
-    if (existingStartedAt && Date.now() - existingStartedAt < RUN_LOCK_MAX_AGE_MS) {
+    const temporalEnabled = isTemporalEnabled();
+    if (temporalEnabled && !isDatabaseConfigured) {
       return Response.json(
-        { error: "A build is already running for this project. Wait for it to finish before sending another prompt." },
+        { error: "Durable builds require DATABASE_URL before COGNIX_TEMPORAL_ENABLED can be turned on." },
+        { status: 503 },
+      );
+    }
+    const durableActiveRun = temporalEnabled
+      ? await getActiveAgentRunForProject(project.id, viewer.id)
+      : null;
+    const existingStartedAt = temporalEnabled ? null : activeProjectRuns.get(project.id);
+    if (durableActiveRun || (existingStartedAt && Date.now() - existingStartedAt < RUN_LOCK_MAX_AGE_MS)) {
+      return Response.json(
+        {
+          error: "A build is already running for this project. Wait for it to finish before sending another prompt.",
+          ...(durableActiveRun ? { runId: durableActiveRun.id } : {}),
+        },
         { status: 409 },
       );
     }
@@ -97,11 +193,12 @@ export async function POST(request: Request, context: Context) {
     }
 
     let reservedHundredths = reservation.reservedHundredths;
-    activeProjectRuns.set(project.id, Date.now());
+    if (!temporalEnabled) activeProjectRuns.set(project.id, Date.now());
 
-    let history;
+    let history: Message[];
     let skills;
     let resolvedAttachments: Attachment[];
+    let userMessage: Message;
     try {
       history = await listMessages(project.id);
       skills = await getSkillsByNames(viewer.id, skillReferences(body.prompt).slice(0, SKILLS_PER_PROMPT));
@@ -117,7 +214,7 @@ export async function POST(request: Request, context: Context) {
           { status: 400 },
         );
       }
-      await createMessage(project.id, "user", body.prompt, {
+      userMessage = await createMessage(project.id, "user", body.prompt, {
         attachmentIds: resolvedAttachments.map((item) => item.id),
         attachments: resolvedAttachments.map((item) => ({
           id: item.id,
@@ -129,10 +226,51 @@ export async function POST(request: Request, context: Context) {
         ...(project.mode !== "security" && body.chatMode === "plan" ? { chatMode: "plan" } : {}),
       });
     } catch (prepError) {
-      activeProjectRuns.delete(project.id);
+      if (!temporalEnabled) activeProjectRuns.delete(project.id);
       await refundReservedCredits(viewer.id, reservedHundredths).catch(() => undefined);
       reservedHundredths = 0;
       throw prepError;
+    }
+
+    if (temporalEnabled) {
+      const runId = crypto.randomUUID();
+      const workflowId = `cognix-agent-${runId}`;
+      let durableRunCreated = false;
+      try {
+        await createAgentRun({
+          id: runId,
+          projectId: project.id,
+          ownerId: viewer.id,
+          userMessageId: userMessage.id,
+          temporalWorkflowId: workflowId,
+          mode: project.mode === "security" ? "security" : body.chatMode === "plan" ? "plan" : "build",
+          input: {
+            attachmentIds: resolvedAttachments.map((attachment) => attachment.id),
+            visualSelections: body.visualSelections,
+            skillNames: skills.map((skill) => skill.name),
+            approvalMode: body.approvalMode,
+            chatMode: body.chatMode,
+          },
+          reservedCreditsHundredths: reservedHundredths,
+        });
+        durableRunCreated = true;
+        const temporalRun = await startAgentRunWorkflow({ runId, workflowId });
+        // The Workflow has already started; a transient metadata write must not refund its hold
+        // or mark it failed while the worker is actively processing it.
+        await updateAgentRun(runId, { temporalRunId: temporalRun.runId }).catch(() => undefined);
+        return durableAgentStream(request, runId);
+      } catch (startError) {
+        if (durableRunCreated) {
+          await updateAgentRun(runId, {
+            status: "failed",
+            completedAt: new Date().toISOString(),
+            error: agentErrorMessage(startError),
+          }).catch(() => undefined);
+        }
+        await refundReservedCredits(viewer.id, reservedHundredths).catch(() => undefined);
+        reservedHundredths = 0;
+        throw startError;
+      }
     }
 
     const encoder = new TextEncoder();
@@ -204,6 +342,45 @@ export async function POST(request: Request, context: Context) {
         "X-Accel-Buffering": "no",
       },
     });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+/** Reconnects a browser to an existing durable run from its last persisted event cursor. */
+export async function GET(request: Request, context: Context) {
+  try {
+    if (!isTemporalEnabled()) {
+      return Response.json({ error: "Durable build reconnects are not enabled." }, { status: 404 });
+    }
+    const viewer = await requireViewer();
+    const { projectId } = await context.params;
+    const runId = z.string().uuid().parse(new URL(request.url).searchParams.get("runId"));
+    const run = await getAgentRun(runId, viewer.id);
+    if (!run || run.projectId !== projectId) return notFound();
+    return durableAgentStream(request, run.id);
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+/** Requests cancellation in both Cognix's control plane and Temporal. */
+export async function DELETE(request: Request, context: Context) {
+  try {
+    if (!isTemporalEnabled()) {
+      return Response.json({ error: "Durable build cancellation is not enabled." }, { status: 404 });
+    }
+    const viewer = await requireViewer();
+    const { projectId } = await context.params;
+    const runId = z.string().uuid().parse(new URL(request.url).searchParams.get("runId"));
+    const run = await getAgentRun(runId, viewer.id);
+    if (!run || run.projectId !== projectId) return notFound();
+    if (TERMINAL_RUN_STATUSES.has(run.status)) return Response.json({ ok: true, status: run.status });
+
+    const requested = await requestAgentRunCancellation(run.id, viewer.id);
+    if (!requested) return Response.json({ error: "This build can no longer be cancelled." }, { status: 409 });
+    await cancelAgentRunWorkflow(run.temporalWorkflowId);
+    return Response.json({ ok: true, status: "cancel_requested" });
   } catch (error) {
     return errorResponse(error);
   }

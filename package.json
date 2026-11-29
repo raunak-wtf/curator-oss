@@ -9,7 +9,9 @@
     "lint": "eslint",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "temporal:worker": "tsx src/temporal/worker.ts",
+    "temporal:worker:dev": "tsx watch src/temporal/worker.ts"
   },
   "dependencies": {
     "@auth0/nextjs-auth0": "^4.25.0",
@@ -19,6 +21,11 @@
     "@pierre/diffs": "^1.6.4",
     "@pierre/theme": "^1.1.0",
     "@pierre/trees": "^1.0.0-beta.6",
+    "@temporalio/activity": "^1.27.0",
+    "@temporalio/client": "^1.27.0",
+    "@temporalio/common": "^1.27.0",
+    "@temporalio/worker": "^1.27.0",
+    "@temporalio/workflow": "^1.27.0",
     "clsx": "^2.1.1",
     "dodopayments": "^2.63.1",
     "drizzle-orm": "^0.45.2",
@@ -45,6 +52,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.2.10",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5",
     "vitest": "^4.1.10"
   }

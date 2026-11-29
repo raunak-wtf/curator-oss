@@ -71,7 +71,7 @@ import { RunChips, type RunChipActivity } from "@/components/security/run-chips"
 import type { ThemeToken } from "@/lib/direct-visual-edit";
 import type {
   AgentApprovalRequest,
-  AgentEvent,
+  AgentStreamEvent,
   AgentRunActivity,
   ApprovalMode,
   Attachment,
@@ -1218,11 +1218,12 @@ export function WorkspaceClient({
         setVisualEditEnabled(false);
         setVisualSelections([]);
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
+        const durableRunId = response.headers.get("X-Cognix-Agent-Run-Id");
+        let lastEventId = 0;
+        let terminalEventSeen = false;
 
-        const handleEvent = (event: AgentEvent) => {
+        const handleEvent = (event: AgentStreamEvent) => {
+          if (typeof event.eventId === "number") lastEventId = Math.max(lastEventId, event.eventId);
           if (event.type === "heartbeat") return;
           if (event.type === "token") {
             setMessages((current) =>
@@ -1343,6 +1344,7 @@ export function WorkspaceClient({
               .then((payload) => payload.files && setFiles(payload.files));
           }
           if (event.type === "done") {
+            terminalEventSeen = true;
             // The finished build saves its commands on the message, which the terminal reads from now on.
             if (event.commands) setLiveCommands([]);
             if (event.github) setGithubRefreshKey((current) => current + 1);
@@ -1397,29 +1399,59 @@ export function WorkspaceClient({
               ),
             );
           }
-          if (event.type === "error") throw new Error(event.message);
+          if (event.type === "error") {
+            terminalEventSeen = true;
+            throw new Error(event.message);
+          }
         };
 
-        while (true) {
-          const { value: chunk, done } = await reader.read();
-          if (done) {
-            buffer += decoder.decode();
-            const trailing = buffer.trim();
-            if (trailing) {
-              for (const rawLine of trailing.split("\n")) {
-                const trimmedLine = rawLine.trim();
-                if (trimmedLine) handleEvent(JSON.parse(trimmedLine) as AgentEvent);
+        const consumeStream = async (streamResponse: Response) => {
+          if (!streamResponse.body) throw new Error("The build stream was unavailable.");
+          const reader = streamResponse.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (true) {
+            const { value: chunk, done } = await reader.read();
+            if (done) {
+              buffer += decoder.decode();
+              const trailing = buffer.trim();
+              if (trailing) {
+                for (const rawLine of trailing.split("\n")) {
+                  const trimmedLine = rawLine.trim();
+                  if (trimmedLine) handleEvent(JSON.parse(trimmedLine) as AgentStreamEvent);
+                }
               }
+              return;
             }
-            break;
+            buffer += decoder.decode(chunk, { stream: true });
+            let newline = buffer.indexOf("\n");
+            while (newline >= 0) {
+              const line = buffer.slice(0, newline).trim();
+              buffer = buffer.slice(newline + 1);
+              if (line) handleEvent(JSON.parse(line) as AgentStreamEvent);
+              newline = buffer.indexOf("\n");
+            }
           }
-          buffer += decoder.decode(chunk, { stream: true });
-          let newline = buffer.indexOf("\n");
-          while (newline >= 0) {
-            const line = buffer.slice(0, newline).trim();
-            buffer = buffer.slice(newline + 1);
-            if (line) handleEvent(JSON.parse(line) as AgentEvent);
-            newline = buffer.indexOf("\n");
+        };
+
+        let streamResponse = response;
+        let reconnectAttempts = 0;
+        while (true) {
+          try {
+            await consumeStream(streamResponse);
+          } catch (streamError) {
+            if (!durableRunId || terminalEventSeen || reconnectAttempts >= 8) throw streamError;
+          }
+          if (!durableRunId || terminalEventSeen) break;
+          reconnectAttempts += 1;
+          await new Promise((resolve) => window.setTimeout(resolve, Math.min(4_000, reconnectAttempts * 750)));
+          streamResponse = await fetch(
+            `/api/projects/${project.id}/agent?runId=${encodeURIComponent(durableRunId)}&after=${lastEventId}`,
+            { cache: "no-store" },
+          );
+          if (!streamResponse.ok || !streamResponse.body) {
+            const payload = await streamResponse.json().catch(() => ({}));
+            throw new Error(payload.error ?? "The durable build could not reconnect.");
           }
         }
 
@@ -1701,6 +1733,12 @@ export function WorkspaceClient({
     };
     continueWatchRef.current = window.setTimeout(() => void tick(), 1_200);
   }
+
+  useEffect(() => {
+    if (initialProject.status === "building") watchContinuingRun();
+    // This is a one-time recovery check for a server-side run that survived a page reload.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialProject.status]);
 
   /** The user allowed or denied a Request review action. Keep the chat visible and follow the agent's continuation. */
   function handleApprovalSent() {

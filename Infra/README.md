@@ -30,6 +30,7 @@ Infra/
 │   └── edge-proxy.mjs               # Zero-dependency Node 22+ HTTP + WebSocket Daytona preview proxy
 ├── systemd/
 │   ├── cognix-app.service           # Next.js production server (127.0.0.1:3005)
+│   ├── cognix-temporal-worker.service # Durable agent and publishing workers
 │   ├── cognix-edge.service          # Daytona custom preview & domain proxy (127.0.0.1:3006)
 │   └── cognix-caddy.service         # Custom-built Caddy (xcaddy + cloudflare DNS-01)
 ├── env/
@@ -203,6 +204,15 @@ OPENAI_MODEL=...
 GOOGLE_CLOUD_PROJECT=...
 GOOGLE_STORAGE_BUCKET=...
 GOOGLE_APPLICATION_CREDENTIALS=/opt/cognix/gcs-service-account.json
+
+# Temporal Cloud durable execution (server-only):
+COGNIX_TEMPORAL_ENABLED=true
+TEMPORAL_ADDRESS=<region>.<provider>.api.temporal.io:7233
+TEMPORAL_NAMESPACE=<namespace-id>
+TEMPORAL_API_KEY=<scoped-worker-api-key>
+TEMPORAL_TLS=true
+TEMPORAL_AGENT_TASK_QUEUE=cognix-agent-runs
+TEMPORAL_PUBLISH_TASK_QUEUE=cognix-publish-jobs
 ```
 
 ```bash
@@ -244,16 +254,17 @@ sudo chmod 600 /etc/cognix/infra.env
      ```
      *Why `servers { protocols h1 h2 }` in `Caddyfile.behind-traefik`?* When Caddy listens internally on `:8443`, HTTP/3 would advertise `Alt-Svc: h3=":8443"`, causing browsers to attempt UDP `:8443` directly instead of `:443`. Restricting internal Caddy to `h1 h2` prevents `:8443` from ever leaking.
 
-3. **Install and enable the 3 `systemd` services:**
+3. **Install and enable the 4 `systemd` services:**
 
 ```bash
 sudo cp /opt/cognix/app/Infra/proxy/edge-proxy.mjs /opt/cognix/edge-proxy.mjs
 sudo cp /opt/cognix/app/Infra/systemd/cognix-app.service /etc/systemd/system/
+sudo cp /opt/cognix/app/Infra/systemd/cognix-temporal-worker.service /etc/systemd/system/
 sudo cp /opt/cognix/app/Infra/systemd/cognix-edge.service /etc/systemd/system/
 sudo cp /opt/cognix/app/Infra/systemd/cognix-caddy.service /etc/systemd/system/
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now cognix-app.service cognix-edge.service cognix-caddy.service
+sudo systemctl enable --now cognix-app.service cognix-temporal-worker.service cognix-edge.service cognix-caddy.service
 ```
 
 ---
