@@ -141,6 +141,8 @@ type WorkspaceClientProps = {
   githubResult?: string;
   /** Security mode: actions a running agent is still waiting on, so a reloaded page can answer them. */
   initialApproval?: AgentApprovalRequest | null;
+  /** Durable run to replay and follow after a full browser refresh. */
+  initialActiveRunId?: string | null;
   /** Security mode: the Auto / Request review choice made on the home page for the first run. */
   initialApprovalMode?: ApprovalMode;
   /** Wildcard apps domain (e.g. `apps.curatorsite.in`) when direct subdomain publishing is enabled. */
@@ -437,6 +439,7 @@ export function WorkspaceClient({
   initialTab,
   githubResult,
   initialApproval = null,
+  initialActiveRunId = null,
   initialApprovalMode,
   appsDomain = null,
   publishedAutoStopMinutes = 0,
@@ -456,7 +459,22 @@ export function WorkspaceClient({
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudRequestError, setCloudRequestError] = useState<string | null>(null);
   const [project, setProject] = useState(initialProject);
-  const [messages, setMessages] = useState(initialMessages);
+  const reattachedAssistantId = initialActiveRunId ? `durable-assistant-${initialActiveRunId}` : null;
+  const [messages, setMessages] = useState<Message[]>(() =>
+    reattachedAssistantId
+      ? [
+          ...initialMessages,
+          {
+            id: reattachedAssistantId,
+            projectId: initialProject.id,
+            role: "assistant",
+            content: "",
+            metadata: { streaming: true, agentRunId: initialActiveRunId },
+            createdAt: initialNow,
+          },
+        ]
+      : initialMessages,
+  );
   const [files, setFiles] = useState(initialFiles);
   const [openTabs, setOpenTabs] = useState<ToolTab[]>(() => (initialTab ? [initialTab] : []));
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialTab ?? (security ? "launcher" : "preview"));
@@ -492,7 +510,7 @@ export function WorkspaceClient({
   const [prompt, setPrompt] = useState("");
   const [uploads, setUploads] = useState<ComposerUpload[]>([]);
   const [isDraggingUpload, setIsDraggingUpload] = useState(false);
-  const [isBuilding, setIsBuilding] = useState(false);
+  const [isBuilding, setIsBuilding] = useState(Boolean(initialActiveRunId));
   // Mirror of isBuilding readable inside async callbacks without stale closures.
   const isBuildingRef = useRef(isBuilding);
   // Timer that reloads the conversation after an approval when the live stream has already ended.
@@ -517,7 +535,11 @@ export function WorkspaceClient({
   );
   const [isPublishing, setIsPublishing] = useState(false);
   const [domainRefreshKey, setDomainRefreshKey] = useState(0);
-  const [activities, setActivities] = useState<Activity[]>([]);
+  const [activities, setActivities] = useState<Activity[]>(() =>
+    initialActiveRunId
+      ? [{ id: "status-reconnect", name: "status", label: "Reconnecting to your running build", status: "running" }]
+      : [],
+  );
   const [isCompact, setIsCompact] = useState(false);
   const [relativeNow, setRelativeNow] = useState(() => new Date(initialNow).getTime());
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -527,6 +549,7 @@ export function WorkspaceClient({
   const chatPinnedRef = useRef(true);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const startedInitialPrompt = useRef(false);
+  const startedRunReattach = useRef(false);
   const skillCommands = useSkillCommands({ prompt, setPrompt, textareaRef: composerRef, signedIn: true });
   const voice = useVoiceInput((transcript) => setPrompt((current) => (current ? `${current} ${transcript}` : transcript)));
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -1108,6 +1131,287 @@ export function WorkspaceClient({
     return () => window.clearTimeout(timeout);
   }, [postVisualState, visualBridgeReady, visualEditConnecting, visualEditEnabled, visualSelections]);
 
+  const handleAgentStreamEvent = useCallback(
+    (
+      event: AgentStreamEvent,
+      assistantId: string,
+      streamState: { lastEventId: number; terminalEventSeen: boolean },
+    ) => {
+      if (typeof event.eventId === "number") {
+        streamState.lastEventId = Math.max(streamState.lastEventId, event.eventId);
+      }
+      if (event.type === "heartbeat") return;
+      if (event.type === "token") {
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === assistantId ? { ...message, content: message.content + event.value } : message,
+          ),
+        );
+      }
+      if (event.type === "status") {
+        setActivities((current) => [
+          ...current.map((item) => ({ ...item, status: "done" as const })),
+          {
+            id: `status-${event.eventId ?? Date.now()}`,
+            name: "status",
+            label: event.label,
+            status: "running",
+          },
+        ]);
+      }
+      if (event.type === "tool_start") {
+        const friendlyToolName =
+          event.name === "neon_database"
+            ? "Cloud Database"
+            : event.name === "resend_email"
+              ? "Cloud Emails"
+              : event.name === "cloud_storage"
+                ? "Cloud Storage"
+                : event.name === "read_cloud_guide"
+                  ? "Reading Cloud guide"
+                  : event.name === "read_design_guide"
+                    ? "Reading design guide"
+                    : event.name === "request_cognix_cloud"
+                      ? "Cognix Cloud"
+                      : event.name === "read_preview_console"
+                        ? "Reading preview console"
+                        : event.name.replaceAll("_", " ");
+        setActivities((current) => [
+          ...current.map((item) => ({ ...item, status: "done" as const })),
+          {
+            id: event.id,
+            name: event.name,
+            label: friendlyToolName,
+            status: "running",
+            target: activityTarget(event.name, event.input),
+          },
+        ]);
+      }
+      if (event.type === "approval_request") setPendingApproval(event.approval);
+      if (event.type === "approval_resolved") {
+        setPendingApproval((current) => (current?.id === event.id ? null : current));
+      }
+      if (event.type === "tool_result") {
+        setActivities((current) =>
+          current.map((item) =>
+            item.id === event.id ? { ...item, label: event.summary, status: "done" } : item,
+          ),
+        );
+      }
+      if (event.type === "command_start") {
+        setLiveCommands((current) => [
+          ...current,
+          {
+            id: event.id,
+            command: event.command,
+            source: event.source,
+            background: event.background,
+            exitCode: null,
+            output: "",
+            failed: false,
+            startedAt: new Date().toISOString(),
+            durationMs: 0,
+            running: true,
+          },
+        ]);
+      }
+      if (event.type === "command_end") {
+        setLiveCommands((current) =>
+          current.map((item) =>
+            item.id === event.id
+              ? {
+                  ...item,
+                  exitCode: event.exitCode,
+                  output: event.output,
+                  failed: event.failed,
+                  durationMs: event.durationMs,
+                  running: false,
+                }
+              : item,
+          ),
+        );
+      }
+      if (event.type === "attachment_start") {
+        setActivities((current) => [
+          ...current.map((item) => ({ ...item, status: "done" as const })),
+          {
+            id: `attachment-${event.id}`,
+            name: "read_attachment",
+            label: `Reading ${event.path}`,
+            status: "running",
+          },
+        ]);
+      }
+      if (event.type === "attachment_ready") {
+        setActivities((current) =>
+          current.map((item) =>
+            item.id === `attachment-${event.id}`
+              ? { ...item, label: `Read ${event.path} · Ready at ${event.appUrl}`, status: "done" }
+              : item,
+          ),
+        );
+      }
+      if (event.type === "cloud_status") setCloudEnabled(event.enabled);
+      if (event.type === "preview") {
+        setVisualBridgeReady(false);
+        setProject((current) => ({
+          ...current,
+          previewUrl: event.url,
+          sandboxId: event.sandboxId ?? current.sandboxId,
+          status: "ready",
+        }));
+        setActiveTab("preview");
+        setLastTab("preview");
+        void fetch(`/api/projects/${project.id}/preview`, { cache: "no-store" })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((payload) => {
+            setPreviewFrameUrl(payload && typeof payload.frameUrl === "string" ? payload.frameUrl : event.url);
+            setPreviewRevision((current) => current + 1);
+          })
+          .catch(() => {
+            setPreviewFrameUrl(event.url);
+            setPreviewRevision((current) => current + 1);
+          });
+      }
+      if (event.type === "files_changed") {
+        setMessages((current) =>
+          current.map((message) => {
+            if (message.id !== assistantId) return message;
+            const existing = Array.isArray(message.metadata.changedPaths)
+              ? message.metadata.changedPaths.filter((item): item is string => typeof item === "string")
+              : [];
+            return {
+              ...message,
+              metadata: { ...message.metadata, changedPaths: [...new Set([...existing, ...event.paths])] },
+            };
+          }),
+        );
+        void fetch(`/api/projects/${project.id}/files`)
+          .then((result) => result.json())
+          .then((payload) => payload.files && setFiles(payload.files));
+      }
+      if (event.type === "done") {
+        streamState.terminalEventSeen = true;
+        if (event.commands) setLiveCommands([]);
+        if (event.github) setGithubRefreshKey((current) => current + 1);
+        void loadConsoleSnapshot({ silent: true });
+        if (typeof event.creditsChargedHundredths === "number") {
+          setBilling((current) =>
+            current
+              ? {
+                  ...current,
+                  creditsBalanceHundredths: Math.max(
+                    0,
+                    current.creditsBalanceHundredths - event.creditsChargedHundredths!,
+                  ),
+                }
+              : current,
+          );
+        }
+        setProject((current) => ({
+          ...current,
+          status:
+            current.status === "published" || current.publishedAt
+              ? "published"
+              : event.chatMode === "plan" && !current.previewUrl
+                ? "draft"
+                : "ready",
+        }));
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  id: event.messageId,
+                  metadata: {
+                    ...message.metadata,
+                    streaming: false,
+                    ...(event.changedPaths ? { changedPaths: event.changedPaths } : {}),
+                    ...(event.fileChanges ? { fileChanges: event.fileChanges } : {}),
+                    ...(event.activity ? { activity: event.activity } : {}),
+                    ...(event.commands ? { commands: event.commands } : {}),
+                    ...(event.questions ? { questions: event.questions } : {}),
+                    ...(event.github ? { github: event.github } : {}),
+                    ...(event.chatMode ? { chatMode: event.chatMode } : {}),
+                    ...(typeof event.runDurationMs === "number" ? { runDurationMs: event.runDurationMs } : {}),
+                    ...(typeof event.creditsChargedHundredths === "number"
+                      ? { creditsChargedHundredths: event.creditsChargedHundredths }
+                      : {}),
+                    ...(event.complexityTier ? { complexityTier: event.complexityTier } : {}),
+                    ...(typeof event.totalTokens === "number" ? { totalTokens: event.totalTokens } : {}),
+                  },
+                }
+              : message,
+          ),
+        );
+      }
+      if (event.type === "error") {
+        streamState.terminalEventSeen = true;
+        throw new Error(event.message);
+      }
+    },
+    [loadConsoleSnapshot, project.id],
+  );
+
+  const consumeAgentStream = useCallback(
+    async (initialResponse: Response, assistantId: string) => {
+      const durableRunId = initialResponse.headers.get("X-Cognix-Agent-Run-Id");
+      const streamState = { lastEventId: 0, terminalEventSeen: false };
+
+      const consumeStream = async (streamResponse: Response) => {
+        if (!streamResponse.body) throw new Error("The build stream was unavailable.");
+        const reader = streamResponse.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value: chunk, done } = await reader.read();
+          if (done) {
+            buffer += decoder.decode();
+            const trailing = buffer.trim();
+            if (trailing) {
+              for (const rawLine of trailing.split("\n")) {
+                const line = rawLine.trim();
+                if (line) handleAgentStreamEvent(JSON.parse(line) as AgentStreamEvent, assistantId, streamState);
+              }
+            }
+            return;
+          }
+          buffer += decoder.decode(chunk, { stream: true });
+          let newline = buffer.indexOf("\n");
+          while (newline >= 0) {
+            const line = buffer.slice(0, newline).trim();
+            buffer = buffer.slice(newline + 1);
+            if (line) handleAgentStreamEvent(JSON.parse(line) as AgentStreamEvent, assistantId, streamState);
+            newline = buffer.indexOf("\n");
+          }
+        }
+      };
+
+      let streamResponse = initialResponse;
+      let reconnectAttempts = 0;
+      while (true) {
+        try {
+          await consumeStream(streamResponse);
+        } catch (streamError) {
+          if (!durableRunId || streamState.terminalEventSeen || reconnectAttempts >= 8) throw streamError;
+        }
+        if (!durableRunId || streamState.terminalEventSeen) break;
+        reconnectAttempts += 1;
+        await new Promise((resolve) => window.setTimeout(resolve, Math.min(4_000, reconnectAttempts * 750)));
+        streamResponse = await fetch(
+          `/api/projects/${project.id}/agent?runId=${encodeURIComponent(durableRunId)}&after=${streamState.lastEventId}`,
+          { cache: "no-store" },
+        );
+        if (!streamResponse.ok || !streamResponse.body) {
+          const payload = await streamResponse.json().catch(() => ({}));
+          throw new Error(payload.error ?? "The durable build could not reconnect.");
+        }
+      }
+      return streamState;
+    },
+    [handleAgentStreamEvent, project.id],
+  );
+
   const submitPrompt = useCallback(
     async (
       value: string,
@@ -1218,243 +1522,7 @@ export function WorkspaceClient({
         setVisualEditEnabled(false);
         setVisualSelections([]);
 
-        const durableRunId = response.headers.get("X-Cognix-Agent-Run-Id");
-        let lastEventId = 0;
-        let terminalEventSeen = false;
-
-        const handleEvent = (event: AgentStreamEvent) => {
-          if (typeof event.eventId === "number") lastEventId = Math.max(lastEventId, event.eventId);
-          if (event.type === "heartbeat") return;
-          if (event.type === "token") {
-            setMessages((current) =>
-              current.map((message) =>
-                message.id === assistantId ? { ...message, content: message.content + event.value } : message,
-              ),
-            );
-          }
-          if (event.type === "status") {
-            setActivities((current) => [
-              ...current.map((item) => ({ ...item, status: "done" as const })),
-              { id: `status-${Date.now()}`, name: "status", label: event.label, status: "running" },
-            ]);
-          }
-          if (event.type === "tool_start") {
-            const friendlyToolName =
-              event.name === "neon_database"
-                ? "Cloud Database"
-                : event.name === "resend_email"
-                  ? "Cloud Emails"
-                  : event.name === "cloud_storage"
-                    ? "Cloud Storage"
-                    : event.name === "read_cloud_guide"
-                      ? "Reading Cloud guide"
-                      : event.name === "read_design_guide"
-                        ? "Reading design guide"
-                        : event.name === "request_cognix_cloud"
-                          ? "Cognix Cloud"
-                          : event.name === "read_preview_console"
-                            ? "Reading preview console"
-                            : event.name.replaceAll("_", " ");
-            setActivities((current) => [
-              ...current.map((item) => ({ ...item, status: "done" as const })),
-              { id: event.id, name: event.name, label: friendlyToolName, status: "running", target: activityTarget(event.name, event.input) },
-            ]);
-          }
-          if (event.type === "approval_request") setPendingApproval(event.approval);
-          if (event.type === "approval_resolved") setPendingApproval((current) => (current?.id === event.id ? null : current));
-          if (event.type === "tool_result") {
-            setActivities((current) =>
-              current.map((item) => item.id === event.id ? { ...item, label: event.summary, status: "done" } : item),
-            );
-          }
-          if (event.type === "command_start") {
-            setLiveCommands((current) => [
-              ...current,
-              {
-                id: event.id,
-                command: event.command,
-                source: event.source,
-                background: event.background,
-                exitCode: null,
-                output: "",
-                failed: false,
-                startedAt: new Date().toISOString(),
-                durationMs: 0,
-                running: true,
-              },
-            ]);
-          }
-          if (event.type === "command_end") {
-            setLiveCommands((current) => current.map((item) => item.id === event.id
-              ? { ...item, exitCode: event.exitCode, output: event.output, failed: event.failed, durationMs: event.durationMs, running: false }
-              : item));
-          }
-          if (event.type === "attachment_start") {
-            setActivities((current) => [
-              ...current.map((item) => ({ ...item, status: "done" as const })),
-              { id: `attachment-${event.id}`, name: "read_attachment", label: `Reading ${event.path}`, status: "running" },
-            ]);
-          }
-          if (event.type === "attachment_ready") {
-            setActivities((current) => current.map((item) => item.id === `attachment-${event.id}`
-              ? { ...item, label: `Read ${event.path} · Ready at ${event.appUrl}`, status: "done" }
-              : item));
-          }
-          if (event.type === "cloud_status") {
-            setCloudEnabled(event.enabled);
-          }
-          if (event.type === "preview") {
-            setVisualBridgeReady(false);
-            setProject((current) => ({
-              ...current,
-              previewUrl: event.url,
-              sandboxId: event.sandboxId ?? current.sandboxId,
-              status: "ready",
-            }));
-            setActiveTab("preview");
-            setLastTab("preview");
-            void fetch(`/api/projects/${project.id}/preview`, { cache: "no-store" })
-              .then((res) => (res.ok ? res.json() : null))
-              .then((payload) => {
-                setPreviewFrameUrl(
-                  payload && typeof payload.frameUrl === "string" ? payload.frameUrl : event.url,
-                );
-                setPreviewRevision((current) => current + 1);
-              })
-              .catch(() => {
-                setPreviewFrameUrl(event.url);
-                setPreviewRevision((current) => current + 1);
-              });
-          }
-          if (event.type === "files_changed") {
-            setMessages((current) =>
-              current.map((message) => {
-                if (message.id !== assistantId) return message;
-                const existing = Array.isArray(message.metadata.changedPaths)
-                  ? message.metadata.changedPaths.filter((item): item is string => typeof item === "string")
-                  : [];
-                return {
-                  ...message,
-                  metadata: { ...message.metadata, changedPaths: [...new Set([...existing, ...event.paths])] },
-                };
-              }),
-            );
-            void fetch(`/api/projects/${project.id}/files`)
-              .then((result) => result.json())
-              .then((payload) => payload.files && setFiles(payload.files));
-          }
-          if (event.type === "done") {
-            terminalEventSeen = true;
-            // The finished build saves its commands on the message, which the terminal reads from now on.
-            if (event.commands) setLiveCommands([]);
-            if (event.github) setGithubRefreshKey((current) => current + 1);
-            void loadConsoleSnapshot({ silent: true });
-            if (typeof event.creditsChargedHundredths === "number") {
-              setBilling((current) =>
-                current
-                  ? {
-                      ...current,
-                      creditsBalanceHundredths: Math.max(
-                        0,
-                        current.creditsBalanceHundredths - event.creditsChargedHundredths!,
-                      ),
-                    }
-                  : current,
-              );
-            }
-            setProject((current) => ({
-              ...current,
-              status:
-                current.status === "published" || current.publishedAt
-                  ? "published"
-                  : event.chatMode === "plan" && !current.previewUrl
-                    ? "draft"
-                    : "ready",
-            }));
-            setMessages((current) =>
-              current.map((message) =>
-                message.id === assistantId
-                  ? {
-                      ...message,
-                      id: event.messageId,
-                      metadata: {
-                        ...message.metadata,
-                        streaming: false,
-                        ...(event.changedPaths ? { changedPaths: event.changedPaths } : {}),
-                        ...(event.fileChanges ? { fileChanges: event.fileChanges } : {}),
-                        ...(event.activity ? { activity: event.activity } : {}),
-                        ...(event.commands ? { commands: event.commands } : {}),
-                        ...(event.questions ? { questions: event.questions } : {}),
-                        ...(event.github ? { github: event.github } : {}),
-                        ...(event.chatMode ? { chatMode: event.chatMode } : {}),
-                        ...(typeof event.runDurationMs === "number" ? { runDurationMs: event.runDurationMs } : {}),
-                        ...(typeof event.creditsChargedHundredths === "number"
-                          ? { creditsChargedHundredths: event.creditsChargedHundredths }
-                          : {}),
-                        ...(event.complexityTier ? { complexityTier: event.complexityTier } : {}),
-                        ...(typeof event.totalTokens === "number" ? { totalTokens: event.totalTokens } : {}),
-                      },
-                    }
-                  : message,
-              ),
-            );
-          }
-          if (event.type === "error") {
-            terminalEventSeen = true;
-            throw new Error(event.message);
-          }
-        };
-
-        const consumeStream = async (streamResponse: Response) => {
-          if (!streamResponse.body) throw new Error("The build stream was unavailable.");
-          const reader = streamResponse.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = "";
-          while (true) {
-            const { value: chunk, done } = await reader.read();
-            if (done) {
-              buffer += decoder.decode();
-              const trailing = buffer.trim();
-              if (trailing) {
-                for (const rawLine of trailing.split("\n")) {
-                  const trimmedLine = rawLine.trim();
-                  if (trimmedLine) handleEvent(JSON.parse(trimmedLine) as AgentStreamEvent);
-                }
-              }
-              return;
-            }
-            buffer += decoder.decode(chunk, { stream: true });
-            let newline = buffer.indexOf("\n");
-            while (newline >= 0) {
-              const line = buffer.slice(0, newline).trim();
-              buffer = buffer.slice(newline + 1);
-              if (line) handleEvent(JSON.parse(line) as AgentStreamEvent);
-              newline = buffer.indexOf("\n");
-            }
-          }
-        };
-
-        let streamResponse = response;
-        let reconnectAttempts = 0;
-        while (true) {
-          try {
-            await consumeStream(streamResponse);
-          } catch (streamError) {
-            if (!durableRunId || terminalEventSeen || reconnectAttempts >= 8) throw streamError;
-          }
-          if (!durableRunId || terminalEventSeen) break;
-          reconnectAttempts += 1;
-          await new Promise((resolve) => window.setTimeout(resolve, Math.min(4_000, reconnectAttempts * 750)));
-          streamResponse = await fetch(
-            `/api/projects/${project.id}/agent?runId=${encodeURIComponent(durableRunId)}&after=${lastEventId}`,
-            { cache: "no-store" },
-          );
-          if (!streamResponse.ok || !streamResponse.body) {
-            const payload = await streamResponse.json().catch(() => ({}));
-            throw new Error(payload.error ?? "The durable build could not reconnect.");
-          }
-        }
-
+        await consumeAgentStream(response, assistantId);
         setActivities((current) => current.map((item) => ({ ...item, status: "done" })));
       } catch (error) {
         const rawMessage = error instanceof Error ? error.message : "";
@@ -1474,8 +1542,54 @@ export function WorkspaceClient({
         setLiveCommands((current) => current.map((item) => (item.running ? { ...item, running: false } : item)));
       }
     },
-    [approvalMode, chatMode, isBuilding, loadConsoleSnapshot, postVisualState, project.id, security, uploads, visualSelections],
+    [approvalMode, chatMode, consumeAgentStream, isBuilding, postVisualState, project.id, security, uploads, visualSelections],
   );
+
+  useEffect(() => {
+    if (!initialActiveRunId || !reattachedAssistantId || startedRunReattach.current) return;
+    startedRunReattach.current = true;
+    const controller = new AbortController();
+
+    async function reattachRunningBuild() {
+      try {
+        const response = await fetch(
+          `/api/projects/${project.id}/agent?runId=${encodeURIComponent(initialActiveRunId!)}&after=0`,
+          { cache: "no-store", signal: controller.signal },
+        );
+        if (!response.ok || !response.body) {
+          const payload = await response.json().catch(() => ({}));
+          throw new Error(payload.error ?? "The running build could not be reconnected.");
+        }
+        await consumeAgentStream(response, reattachedAssistantId!);
+        setActivities((current) => current.map((item) => ({ ...item, status: "done" })));
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const rawMessage = error instanceof Error ? error.message : "";
+        const message = /failed to fetch|network|load failed|quic|aborted/i.test(rawMessage)
+          ? "The live build connection dropped while Cognix was working. Refresh the project to reconnect again."
+          : rawMessage || "The running build could not be reconnected.";
+        setProject((current) => ({ ...current, status: "error" }));
+        toast.error(message);
+        setMessages((current) =>
+          current.map((item) =>
+            item.id === reattachedAssistantId
+              ? { ...item, content: item.content || message, metadata: { ...item.metadata, error: true, streaming: false } }
+              : item,
+          ),
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsBuilding(false);
+          setLiveCommands((current) =>
+            current.map((item) => (item.running ? { ...item, running: false } : item)),
+          );
+        }
+      }
+    }
+
+    void reattachRunningBuild();
+    return () => controller.abort();
+  }, [consumeAgentStream, initialActiveRunId, project.id, reattachedAssistantId]);
 
   async function restoreCheckpoint(message: Message) {
     const checkpoint = checkpointCanRestore(message);
