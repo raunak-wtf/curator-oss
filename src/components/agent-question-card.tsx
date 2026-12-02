@@ -408,11 +408,10 @@ export function CloudRequestCard({ reason, featureLabels, busy, error, onEnable,
   return (
     <div className="mt-3 w-full max-w-88 overflow-hidden rounded-xl border border-white/10 bg-[#232323] shadow-[0_12px_32px_rgba(0,0,0,.35)]">
       <div className="px-4 pb-3 pt-3.5">
-        <p className="text-[14px] font-medium text-white">Allow Cognix Cloud for this app?</p>
+        <p className="text-[14px] font-medium text-white">Allow these Cloud services?</p>
         <p className="mt-1.5 text-[12.5px] leading-5 text-white/65">{reason}</p>
         <p className="mt-2 text-[12px] leading-5 text-white/45">
-          Requested: <span className="font-medium text-white/75">{featureLabels.join(", ")}</span>. Approving enables Cognix Cloud
-          (Database, Authentication, Storage, and Emails) for this project.
+          <span className="font-medium text-white/75">{featureLabels.join(", ")}</span>
         </p>
         {error ? (
           <p role="alert" className="mt-2 rounded-md bg-red-500/10 px-2.5 py-1.5 text-[12px] leading-5 text-red-300">
@@ -435,7 +434,7 @@ export function CloudRequestCard({ reason, featureLabels, busy, error, onEnable,
           onClick={onEnable}
           className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3.5 text-[12.5px] font-semibold text-black hover:bg-white/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60 [@media(pointer:coarse)]:h-11"
         >
-          {busy ? "Turning on…" : error ? "Try again" : "Allow & turn on"}
+          {busy ? "Turning on…" : error ? "Try again" : "Allow and continue"}
         </button>
       </div>
     </div>

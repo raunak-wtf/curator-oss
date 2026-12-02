@@ -45,8 +45,10 @@ export function formatAnswers(request: Extract<AgentQuestionRequest, { kind: "qu
   return `Here are my answers:\n\n${lines.join("\n")}`;
 }
 
-export const CLOUD_ENABLED_PROMPT =
-  "I approved and turned on Cognix Cloud. Continue the build using Cognix Cloud (Database, Authentication, Storage, and Emails as needed), run the production build, and update the preview.";
+export function approvedCloudPrompt(features: CloudFeature[]) {
+  return `I approved Cognix Cloud for ${features.join(", ")}. Continue my original build using those services, run the production build, and update the preview.`;
+}
+
 export const CLOUD_DECLINED_PROMPT =
   "Don't turn on Cognix Cloud for now. Continue without a database, file storage, sign-in, or email, and tell me what that leaves out.";
 

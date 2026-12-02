@@ -50,30 +50,36 @@ export async function PUT(request: Request, context: Context) {
     const { projectId } = await context.params;
     const project = await getProject(projectId, viewer.id);
     if (!project) return notFound();
-    const { enabled } = z.object({ enabled: z.boolean() }).parse(await request.json());
+    const { enabled, features } = z.object({
+      enabled: z.boolean(),
+      features: z.array(z.enum(["database", "storage", "auth", "email"])).default([]),
+    }).parse(await request.json());
+    const needsAuth = features.includes("auth");
+    const needsDatabase = needsAuth || features.includes("database");
+    const needsStorage = features.includes("storage");
 
     let cloud = await updateProjectCloud(project.id, {
       status: enabled ? "ready" : "disabled",
-      storageEnabled: enabled,
-      authEnabled: enabled,
+      ...(needsStorage || !enabled ? { storageEnabled: enabled } : {}),
+      ...(needsAuth || !enabled ? { authEnabled: enabled } : {}),
       lastError: null,
     });
 
     let warning: string | null = null;
     const provisioned: string[] = [];
 
-    if (enabled) {
+    if (enabled && (needsAuth || needsStorage || needsDatabase)) {
       if (!isSecretsEncryptionConfigured) {
         warning =
           "Cognix Cloud is on, but the server cannot store encrypted secrets yet. Add COGNIX_SECRETS_KEY to the Cognix server environment.";
       } else {
         const names = new Set((await listSecretNames(project.id)).map((secret) => secret.name));
-        if (!names.has("BETTER_AUTH_SECRET")) {
+        if (needsAuth && !names.has("BETTER_AUTH_SECRET")) {
           await upsertSecret(project.id, "BETTER_AUTH_SECRET", randomBytes(32).toString("base64url"), "cloud");
           provisioned.push("BETTER_AUTH_SECRET");
         }
 
-        if (isNeonApiConfigured()) {
+        if (needsDatabase && isNeonApiConfigured()) {
           try {
             const neonResult = await ensureProjectNeonDatabase(project);
             if (neonResult.created) provisioned.push("DATABASE_URL", "DIRECT_URL");
@@ -83,12 +89,12 @@ export async function PUT(request: Request, context: Context) {
             cloud = await updateProjectCloud(project.id, { lastError: detail });
             warning = `Cognix Cloud is on, but automatic database provisioning failed: ${detail}`;
           }
-        } else if (!names.has("DATABASE_URL")) {
+        } else if (needsDatabase && !names.has("DATABASE_URL")) {
           warning =
             "Cognix Cloud is on, but automatic database provisioning is not configured on this server yet.";
         }
 
-        if (isBucketlineConfigured()) {
+        if (needsStorage && isBucketlineConfigured()) {
           try {
             const storageResult = await ensureProjectStorageBucket(project);
             if (storageResult.created) {

@@ -5,7 +5,6 @@ import { designIntelligenceContext, planDesignIntelligenceContext } from "./skil
 export type PromptCloudState = {
   enabled: boolean;
   secretNames: string[];
-  canAutoEnableCloud?: boolean;
   liveDatabaseSummary?: string;
   liveStorageSummary?: string;
 };
@@ -53,19 +52,15 @@ function cloudContext(cloud: PromptCloudState) {
 - **White-label communication rule (mandatory)**: Never mention third-party infrastructure or library brand names (such as Daytona, Neon, Better Auth, Bucketline, Resend, or Drizzle) in user-facing chat responses, \`request_cognix_cloud\` / \`ask_user\` prompts, or generated application UI copy, footers, or badges. In all user-facing prose, refer to these exclusively as **Cognix Cloud Database** (or **PostgreSQL**), **Cognix Cloud Authentication**, **Cognix Cloud Storage**, **Cognix Cloud Emails**, and the **Cognix Workspace** (only \`Auth0\` may be named if discussing Cognix platform account login). Keep using the exact npm package names and environment variable names inside source code and terminal commands.`;
 
   const status = cloud.enabled
-    ? `Cognix Cloud is **on** for this project. Database, storage buckets, authentication, and email are unlocked.
+    ? `Cognix Cloud is **on** for this project. Provision only the services required for the current task. A missing environment variable alone is never a reason to create a resource.
 - Before implementing any Cloud capability, call \`read_cloud_guide\` in one parallel batch ONLY for the features this app actually needs (\`database\`, \`auth\`, \`storage\`, and \`email\` if the app sends email). Authentication uses \`better-auth\` with \`drizzle-orm\` on PostgreSQL (\`auth\` + \`database\`; only add \`email\` if verification/reset or transactional email is requested).
 - Cloud Database (PostgreSQL): use \`neon_database\` to provision the project's isolated PostgreSQL database if \`DATABASE_URL\` is missing (syncing \`DATABASE_URL\` and \`DIRECT_URL\` into \`.env.local\` automatically), inspect schemas, run SQL, create copy-on-write branches, manage roles/databases/endpoints, or create/restore snapshots. Always run \`npx drizzle-kit generate && npx drizzle-kit push --force\` whenever \`schema.ts\` is created or updated so live PostgreSQL tables match your code.
 - Cloud Storage (S3 + CDN): use \`cloud_storage\` to provision isolated S3-compatible buckets if \`S3_BUCKET\` is missing (private or public CDN, syncing \`S3_ENDPOINT\`, \`S3_REGION\`, \`S3_BUCKET\`, \`S3_ACCESS_KEY_ID\`, \`S3_SECRET_ACCESS_KEY\`, \`S3_CDN_URL\`, and \`S3_ACCESS_MODE\` into \`.env.local\` automatically), rotate S3 keys, browse/upload/delete objects, or mint presigned URLs. Never ask the user for S3 credentials.
 - Cloud Emails: use \`resend_email\` when \`RESEND_API_KEY\` is set to inspect or manage domains, DNS verification, emails, audiences, contacts, broadcasts, and webhooks. If the app needs email and \`RESEND_API_KEY\` is not set yet, write \`src/lib/email.ts\` with the safe fallback from the guide so flows work immediately and point the user to **Cloud → Emails**.
 - Keep every turn fast and reliable: write **at most 3–4 files per turn** rather than trying to emit an entire multi-file codebase in one response.
 - When wiring Cognix Cloud into an existing app, inspect its current data, auth, upload, and email flows and migrate any mock, in-memory, browser-only, or legacy non-Cognix-Cloud code (such as Prisma or SQLite) cleanly onto the Cognix Cloud stack, removing unused legacy packages.
-- Do not call request_cognix_cloud.`
-    : cloud.canAutoEnableCloud
-      ? `Cognix Cloud is **off** right now, and **instant server auto-provisioning is active**.
-- Whenever the app needs a persistent database, server-side data storage, file/object uploads, user accounts/authentication, or transactional email, call \`request_cognix_cloud\` first with a concise one-sentence \`reason\` and **all** required \`features\` together (for example \`["database", "auth", "storage"]\`). Cognix provisions the database, storage bucket, and auth secrets immediately in the same run and returns the implementation guides so you can build the complete app without pausing.
-- Never install non-Cognix-Cloud backend packages or build a fake localStorage/in-memory/SQLite substitute.`
-      : `Cognix Cloud is **off** for this project.
+- Reuse configured services. When the task needs authentication and BETTER_AUTH_SECRET is missing, call request_cognix_cloud for auth and database and wait for approval. A static page needs no provisioning.`
+    : `Cognix Cloud is **off** for this project.
 - **Mandatory user consent**: Whenever the app needs a persistent database, server-side data storage, file/object uploads, user accounts/authentication, or transactional/marketing email, you **must** call \`request_cognix_cloud\` first on your very first turn with a clear one-sentence \`reason\` and **all** required \`features\` together (for example \`["database", "auth", "storage", "email"]\`), then stop calling mutating tools in that turn.
 - Do not scaffold throwaway mock/in-memory code before calling \`request_cognix_cloud\`, and never install backend/cloud packages, write database/auth/storage/email code, or substitute a local SQLite/JSON-file/in-memory/localStorage fake backend to avoid requesting Cognix Cloud.
 - Only request Cognix Cloud when the prompt genuinely needs one of these backend features (pure client-side calculators, games, or static landing pages do not need Cognix Cloud). If the user explicitly declines Cognix Cloud ("Not now"), build the frontend-only portion without backend persistence/auth/storage/email and state briefly what was left out.

@@ -25,7 +25,7 @@ Every project runs inside its own isolated Linux container with real terminal ex
 | **Live Preview** | **Yes + Access Control** | Yes | Yes | Wildcard `<adj>-<noun>-<id8>.<domain>` HTTPS subdomains, Desktop/Tablet/Phone stage, auto-sleep leases |
 | **File Management** | **Yes** | Yes | Yes | `@pierre/trees` explorer, `@pierre/diffs` split/unified diff viewer, live editor, `.tar.gz` clean export |
 | **Image & Multimodal Inputs** | **Yes** | Yes | Yes | Up to 10 vision images + PDF, Markdown, JSON & text staged in private GCS & sandbox (`src/lib/storage.ts`) |
-| **Database Provisioning** | **Yes (Built-in)** | Yes (Supabase) | Integrations | **Cognix Cloud Database**: auto-provisioned per-project **Neon PostgreSQL**, Drizzle migrations, branches, snapshots & SQL runner (`src/lib/cloud/neon.ts`) |
+| **Database Provisioning** | **Yes (Built-in)** | Yes (Supabase) | Integrations | **Cognix Cloud Database**: opt-in per-project **Neon PostgreSQL**, Drizzle migrations, branches, snapshots & SQL runner (`src/lib/cloud/neon.ts`) |
 | **Generated-App Authentication** | **Yes (Built-in)** | Yes (Supabase) | Integrations | **Cognix Cloud Auth**: automatic **Better Auth** + Drizzle schema, cross-origin iframe cookies, OAuth, 2FA & live user manager (`src/lib/cloud/better-auth.ts`) |
 | **Managed Object Storage & CDN** | **Yes (Built-in)** | Yes (Supabase) | Blob addon | **Cognix Cloud Storage**: per-project `cx-<id8>-*` S3 buckets (`https://cloud.curator.codes`), public CDN, AWS SigV4 presigning & file browser (`src/lib/cloud/bucketline.ts`) |
 | **Transactional Email** | **Yes (Built-in)** | Via Edge Fn | Integrations | **Cognix Cloud Email**: Resend integration with sender domain verification & non-blocking auth hooks (`src/lib/cloud/resend.ts`) |
@@ -45,7 +45,7 @@ Every project runs inside its own isolated Linux container with real terminal ex
 
 ### 1. Autonomous Full-Stack Engineering Agent (`Build`, `Plan`, & `Security` Modes)
 - **Three Workspace Modes**:
-  - **Build Mode**: Full tool-calling loop that scaffolds, edits, installs packages, provisions Cloud services, runs `npm run build`, verifies HTTP & console health, and serves live previews.
+  - **Build Mode**: Full tool-calling loop that scaffolds, edits, installs packages, requests approval for the Cloud services a feature needs, runs `npm run build`, verifies HTTP & console health, and serves live previews.
   - **Plan Mode**: Architectural discovery and read-only inspection that produces structured implementation plans and interactive clarifying questions (`ask_user`) before touching code.
   - **Security Scanner Mode (`/security-scanner`)**: Connects to any GitHub repository, audits codebases against OWASP/auth/injection/secret exposure classes, supports **Request Review** (`agent_approvals`) or **Auto** execution, and opens a clean GitHub Pull Request without leaking host secrets into the repo.
 - **Interactive Clarifying Questions & Reusable `/skills`**:
@@ -77,10 +77,10 @@ Every project runs inside its own isolated Linux container with real terminal ex
 ---
 
 ### 3. Cognix Cloud — Zero-Config Backend Infrastructure for Generated Apps
-Users describe apps in plain English without naming ORMs, auth packages, or S3 SDKs. Internal Cloud skills (`src/lib/ai/cloud-skills.ts`) detect backend requirements and provision isolated per-project resources automatically while keeping all provider master keys strictly on the Cognix server:
+Users describe apps in plain English without naming ORMs, auth packages, or S3 SDKs. Internal Cloud skills (`src/lib/ai/cloud-skills.ts`) detect backend requirements and ask before turning on the requested services while keeping all provider master keys strictly on the Cognix server:
 
 1. **Cognix Cloud Database (`src/lib/cloud/neon.ts`)**:
-   - Auto-provisions an isolated serverless **Neon PostgreSQL** project per app and injects pooled `DATABASE_URL` + unpooled `DIRECT_URL` into `.env.local`.
+   - Provisions an isolated serverless **Neon PostgreSQL** project when the owner approves Database or Authentication and injects pooled `DATABASE_URL` + unpooled `DIRECT_URL` into `.env.local`.
    - Full platform tooling & UI (`Cloud → Database`): live table/column/row browser, parameterized multi-statement SQL runner, Drizzle migration orchestration, instant copy-on-write **database branches**, schema diffing across branches, custom roles/databases, and point-in-time **snapshots & restores**.
 2. **Cognix Cloud Auth (`src/lib/cloud/better-auth.ts`)**:
    - Auto-generates `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL`, wires **Better Auth** + Drizzle (`user`, `session`, `account`, `verification` tables) with cross-origin HTTPS partitioned cookies so authentication works seamlessly inside the workspace preview iframe, preview subdomains, and custom domains.
@@ -281,11 +281,10 @@ All secrets remain strictly server-side (`AGENTS.md`). Never expose provider key
 ### Build Performance & Golden Scaffold
 | Variable | Required | Description |
 | :--- | :---: | :--- |
-| `COGNIX_PERF_SCAFFOLD_BOOTSTRAP` | Recommended | Enables deterministic scaffold materialization, one dependency install, and an early live preview before the first model turn |
+| `COGNIX_PERF_SCAFFOLD_BOOTSTRAP` | Recommended | Defaults to true. New builds start with a blank Next.js 16.4.6 App Router project. Daytona caches the locked starter dependencies in its sandbox image. Older sandboxes install from the same lockfile once. |
 | `COGNIX_PERF_BOUNDED_AGENT` | Recommended | Enables task-sized turn budgets, batching guidance, and loop guards instead of the legacy open-ended loop |
 | `COGNIX_PERF_CONTEXT_COMPACTION` | Recommended | Compacts completed tool history while retaining the request, changed files, unresolved errors, and verified checks |
 | `COGNIX_PERF_ONE_BUILD` | Recommended | Prevents redundant production builds when no source file changed after a passing build |
-| `COGNIX_SCAFFOLD_VERSION` | Recommended | Pins the generated-app template manifest; current production template is `1.1.0` |
 
 The public `/api/health` response exposes this non-sensitive architecture version and flag state alongside provider readiness, making production rollout verification possible without exposing credentials.
 

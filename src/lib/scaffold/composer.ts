@@ -1,3 +1,4 @@
+import baseLock from "./base-lock.json";
 import { createHash } from "node:crypto";
 import type { CloudFeature } from "../cloud-features";
 import { inferPromptCloudFeatures } from "../ai/cloud-intent";
@@ -48,9 +49,9 @@ export function selectScaffoldProfilesForPrompt(
  * Existing and imported repositories always preserve their own framework and dependency graph.
  */
 export function isEligibleForNewProjectScaffold(existingFilePaths: readonly string[]): boolean {
-  return !existingFilePaths.some((filePath) => {
-    const normalized = filePath.replaceAll("\\", "/").replace(/^\.?\//, "").toLowerCase();
-    return normalized === "package.json";
+  return existingFilePaths.every((filePath) => {
+    const normalized = filePath.replaceAll("\\", "/").replace(/^\.?\//, "");
+    return [".gitignore", ".env.local", "public", "public/__cognix_visual_edit.js"].includes(normalized);
   });
 }
 
@@ -101,6 +102,10 @@ export function composeScaffold(
     devDependencies: sortRecord(devDependencies),
   };
   fileMap.set("package.json", `${JSON.stringify(packageJson, null, 2)}\n`);
+
+  if (profiles.length === 1) {
+    fileMap.set("package-lock.json", `${JSON.stringify(baseLock, null, 2)}\n`);
+  }
 
   const files: ScaffoldFile[] = [...fileMap.entries()]
     .sort(([left], [right]) => left.localeCompare(right))

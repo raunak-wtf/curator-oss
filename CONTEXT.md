@@ -249,7 +249,7 @@ All routes except `/api/health`, `/api/edge/resolve`, `/api/edge/allow-domain`, 
 | `/api/projects/[projectId]/checkpoints/[messageId]/restore` | `POST` | Revert files from an assistant checkpoint snapshot (conflict-checked; auto-commits revert in Build mode). |
 | `/api/projects/[projectId]/visual-edit` | `POST` | Inject visual-edit bridge into Next.js root layout and return preview URL. |
 | `/api/projects/[projectId]/secrets` | `GET`, `PUT`, `DELETE` | List secret names (never values); encrypt + upsert/delete secret and sync `.env.local` (or `../.cognix-env`). |
-| `/api/projects/[projectId]/cloud` | `GET`, `PUT` | Read or toggle Cognix Cloud; auto-provisions `BETTER_AUTH_SECRET` and (when `NEON_API_KEY` is set) the project's isolated Neon PostgreSQL database (`DATABASE_URL` + `DIRECT_URL`). |
+| `/api/projects/[projectId]/cloud` | `GET`, `PUT` | Read or toggle Cognix Cloud. The approval card sends a list of requested services. Storage creates a bucket, Database creates PostgreSQL, and Authentication adds its secret and PostgreSQL. An empty list enables access without allocating resources. |
 | `/api/projects/[projectId]/cloud/database` | `GET`, `POST` | Read Neon overview/tables or run managed Neon operations (provision, SQL, branches, endpoints, roles, databases, snapshots). |
 | `/api/projects/[projectId]/cloud/resend` | `GET`, `POST`, `DELETE` | Connect/verify/disconnect user's `RESEND_API_KEY` + `EMAIL_FROM` and manage Resend domains, emails, audiences, contacts, broadcasts, and webhooks. |
 | `/api/projects/[projectId]/cloud/auth` | `GET`, `POST` | Inspect Better Auth codebase + live PostgreSQL auth tables/users/sessions (`src/lib/cloud/better-auth.ts`) and rotate secrets or manage users/sessions. |

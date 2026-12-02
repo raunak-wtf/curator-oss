@@ -335,7 +335,7 @@ function CloudGate({
         <EnableButton busy={busy} isBuilding={isBuilding} onClick={onEnable} />
       </div>
       <p className="mt-3 max-w-sm text-[12px] leading-5 text-white/40">
-        Turning on Cognix Cloud provisions your PostgreSQL database and Cloud Storage, unlocks Authentication and Emails, and asks Cognix to wire them into your app.
+        Choose the services your app needs. Authentication also uses a PostgreSQL database.
       </p>
     </div>
   );
@@ -361,7 +361,7 @@ function CloudOverview({
       <CloudGate
         icon={Cloud}
         title="Turn on Cognix Cloud"
-        description="Provision managed PostgreSQL, Cloud Storage & CDN, Authentication, and transactional Emails."
+        description="Enable access to managed PostgreSQL, file storage, authentication, and email."
         busy={busy}
         isBuilding={isBuilding}
         onEnable={() => onSetEnabled(true)}

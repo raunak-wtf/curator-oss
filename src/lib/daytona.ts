@@ -1,3 +1,4 @@
+import { createStarterImage } from "./scaffold/starter-image";
 import path from "node:path";
 import { CodeLanguage, Daytona, DaytonaNotFoundError, type Sandbox } from "@daytona/sdk";
 export type { Sandbox } from "@daytona/sdk";
@@ -74,7 +75,7 @@ export async function getSandbox(project: Project): Promise<Sandbox | null> {
   return sandbox;
 }
 
-export async function ensureSandbox(project: Project): Promise<{ sandbox: Sandbox; project: Project }> {
+export async function ensureSandbox(project: Project, options: { useStarterImage?: boolean } = {}): Promise<{ sandbox: Sandbox; project: Project }> {
   const existing = await getSandbox(project);
   if (existing) {
     const updated = await updateProject(project.id, project.ownerId, { status: "building" });
@@ -83,7 +84,7 @@ export async function ensureSandbox(project: Project): Promise<{ sandbox: Sandbo
 
   const baseCreateParams = {
     name: `cognix-${project.id.slice(0, 8)}`,
-    image: "node:22-bookworm",
+    image: options.useStarterImage ? createStarterImage() : "node:22-bookworm",
     language: CodeLanguage.TYPESCRIPT,
     public: !isDirectPreviewProxyConfigured(),
     // Unpublished preview sandboxes sleep quickly when Curator is closed; publishing configures the live lifecycle.
@@ -100,11 +101,11 @@ export async function ensureSandbox(project: Project): Promise<{ sandbox: Sandbo
         ...baseCreateParams,
         resources: { cpu: 2, memory: 2, disk: 5 },
       },
-      { timeout: 180 },
+      { timeout: options.useStarterImage ? 600 : 180 },
     );
   } catch {
     // Fall back cleanly if the Daytona organization/runner enforces default 1 CPU / 1 GiB tier limits.
-    sandbox = await getClient().create(baseCreateParams, { timeout: 180 });
+    sandbox = await getClient().create(baseCreateParams, { timeout: options.useStarterImage ? 600 : 180 });
   }
 
   const updated = await updateProject(project.id, project.ownerId, {
@@ -219,7 +220,7 @@ async function isPreviewUrlHealthy(url: string, timeoutMs = 8_000) {
   }
 }
 
-async function writeProjectEnvFiles(sandbox: Sandbox, project: Project, root: string) {
+export async function writeProjectEnvFiles(sandbox: Sandbox, project: Project, root: string) {
   const { getDecryptedSecrets, upsertSecret } = await import("./store");
   const { renderEnvFile } = await import("./env-files");
   const { rewriteLegacyBucketlineUrl } = await import("./cloud/bucketline");

@@ -325,7 +325,7 @@ ${SHARED_RULES}`;
 
 const AUTH_GUIDE = `# Cognix Cloud: Full-Stack Authentication (PostgreSQL-Backed)
 
-Authentication uses \`better-auth\` stored in the project's Cognix Cloud PostgreSQL database via \`drizzle-orm\`. Required secrets: ${env("auth")} (auto-provisioned when Cognix Cloud is on). Always read the \`database\` guide as well; only read the \`email\` guide if the app sends verification, password-reset, or transactional emails.
+Authentication uses \`better-auth\` stored in the project's Cognix Cloud PostgreSQL database via \`drizzle-orm\`. Required secrets: ${env("auth")} (provisioned when Authentication is approved). Always read the \`database\` guide as well; only read the \`email\` guide if the app sends verification, password-reset, or transactional emails.
 
 ## 1. Install
 

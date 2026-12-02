@@ -16,10 +16,10 @@ export const CLOUD_DETECTION_SKILL: InternalCloudSkill = {
     "Users describe products in plain language without naming databases, auth libraries, or storage SDKs. Infer which Cognix Cloud capabilities the product genuinely needs:",
     "  • Persistent records, dashboards, CRUD lists, notes, tasks, orders, comments, share links, analytics, or settings → `database`.",
     "  • Sign-up, sign-in, user accounts, personal workspaces, teams, roles, or private user-owned data → `auth` + `database` (add `email` too only if the app sends verification, password-reset, or transactional emails).",
-    "  • Avatars, image galleries, document/PDF attachments, deliverables, audio/video, or user file uploads → `storage`.",
+    "  • User-uploaded avatars, media, or documents that must be stored → `storage`.",
     "  • Invites, client email updates, receipts, alerts, digests, or email verification/password reset → `email`.",
-    "While Cognix Cloud is **off**, if the prompt needs ANY of those capabilities, call `request_cognix_cloud` on your very first turn with a concise one-sentence `reason` and the complete `features` array needed by the prompt. When automatic Cloud provisioning is active on the server, `request_cognix_cloud` unlocks and provisions Cognix Cloud immediately so you can keep building in the very next step; otherwise wait for user approval. Never build a fake `localStorage` or in-memory substitute first.",
-    "Purely client-side utilities (calculators, timers, unit converters, static marketing pages, client-only arcade games) do not need Cognix Cloud—build them directly without calling `request_cognix_cloud`.",
+    "While Cognix Cloud is **off**, if the prompt needs ANY of those capabilities, call `request_cognix_cloud` on your very first turn with a concise one-sentence `reason` and the complete `features` array needed by the prompt. Wait for the user to approve the requested services. If they decline, continue with the frontend-only portions and explain which features require Cloud. Never build a fake `localStorage` or in-memory substitute first.",
+    "Static galleries, bundled images and product descriptions mentioning cloud features need no services. Purely client-side utilities (calculators, timers, unit converters, static marketing pages, client-only arcade games) do not need Cognix Cloud—build them directly without calling `request_cognix_cloud`.",
   ],
 };
 

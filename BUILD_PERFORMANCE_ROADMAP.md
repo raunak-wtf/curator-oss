@@ -12,7 +12,7 @@
   - Mutually exclusive fine-grained stage attribution (`sandbox`, `setup`, `scaffold`, `cloud`, `agent`, `model`, `tool`, `install`, `build`, `preview`, `probe`, `approval`, `verification`, `github`, `persistence`) via `withStage`, plus exact `previewRestarts`, `unchangedFileRereads`, and architecture flag metadata.
   - Fixed 7-task benchmark catalog, deterministic correctness judges, p50/p95 aggregator, baseline regression comparator, and pure-Node CLI (`src/lib/benchmarks/suite.ts`, `src/lib/benchmarks/judges.ts`, `src/lib/benchmarks/suite.test.ts`, `scripts/run-benchmarks.mjs`).
 - **Phase 1 & Phase 2 — Versioned golden scaffold composer & early preview bootstrap (`COGNIX_PERF_SCAFFOLD_BOOTSTRAP`)**:
-  - Server-side rollout feature flags (`src/lib/feature-flags.ts`, `.env.example`) defaulting to `false`.
+  - The blank App Router starter is enabled by default. Other server-side performance flags remain opt-in.
   - Canonical repository-stored Web base + composable `database`, `auth`, `storage`, and `email` overlays (`src/lib/scaffold/types.ts`, `src/lib/scaffold/profiles.ts`, `src/lib/scaffold/composer.ts`, `src/lib/scaffold/composer.test.ts`) with deterministic SHA-256 manifests, pure `schema.ts` composition, secret scanning, and strict preservation of existing/imported projects (`isEligibleForNewProjectScaffold`).
   - Deterministic pre-Turn-0 scaffold materializer & early persistent preview startup (`src/lib/scaffold/bootstrap.ts`) wired into `src/lib/ai/runner.ts`.
 - **Phase 3 — Bulk tools, adaptive turn budgets & loop guard (`COGNIX_PERF_BOUNDED_AGENT`)**:
@@ -172,7 +172,7 @@ Phases 1–2 and 3–4 may be developed in parallel after Phase 0. For one engin
 - [ ] Create composable Database, Authentication, Storage, and Email overlays.
 - [ ] Add a `templateVersion`/manifest containing framework versions, profile capabilities, file hashes, and migration compatibility.
 - [ ] Add deterministic overlay composition with conflict tests.
-- [ ] Prewarm the package-manager cache or snapshot `node_modules` outside Git; verify Linux architecture and native-package compatibility.
+- [x] Bake the locked starter dependencies into the reusable Daytona image and verify the generated app builds in a Linux sandbox.
 - [ ] Keep all credentials and tenant identifiers out of images, snapshots, templates, lockfiles, and fixtures.
 - [ ] Preserve `.env.local` generation through the existing server-only environment path.
 - [ ] Include the visual-edit bridge and preview telemetry in the base scaffold.
@@ -330,7 +330,7 @@ Phases 1–2 and 3–4 may be developed in parallel after Phase 0. For one engin
 ### P0 — Required for meaningful speed gains
 
 - [ ] Stage-level telemetry and benchmark suite.
-- [ ] Versioned Web base scaffold with lockfile and prewarmed dependencies.
+- [x] Versioned Web base scaffold with lockfile and prewarmed dependencies.
 - [ ] Early persistent preview.
 - [ ] Bulk reads and transactional multi-file edits.
 - [ ] Adaptive 12–30 turn budgets with loop detection.

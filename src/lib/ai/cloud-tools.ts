@@ -458,11 +458,7 @@ export async function executeCloudProviderTool(
       };
     }
 
-    let cloud = await getProjectCloud(project.id);
-    if (!cloud?.neonProjectId && isNeonApiConfigured()) {
-      await ensureProjectNeonDatabase(project, { regionId: input.regionId });
-      cloud = await getProjectCloud(project.id);
-    }
+    const cloud = await getProjectCloud(project.id);
 
     if (input.action === "run_sql") {
       if (!input.sql) throw new Error("Provide `sql` when action is run_sql.");

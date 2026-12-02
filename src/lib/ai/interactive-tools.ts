@@ -157,15 +157,10 @@ export function runInteractiveTool(
 
   if (name === "request_cognix_cloud") {
     const input = cloudRequestSchema.parse(rawInput);
-    if (context.cloudEnabled) {
-      return {
-        output: "Cognix Cloud is already on. Call read_cloud_guide for each feature you need and continue.",
-        summary: "Cognix Cloud is already on",
-      };
-    }
     const features = [...new Set(input.features)] as CloudFeature[];
+    if (features.includes("auth") && !features.includes("database")) features.push("database");
     return {
-      output: "The user is being asked to turn on Cognix Cloud. Stop calling tools now and end your turn with one short sentence; their decision arrives as the next message.",
+      output: "The user is being asked to approve the listed Cognix Cloud services. Stop calling tools now and end your turn with one short sentence; their decision arrives as the next message.",
       summary: "Asked to turn on Cognix Cloud",
       request: { kind: "enable_cloud", reason: input.reason, features },
     };

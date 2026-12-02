@@ -162,7 +162,7 @@ describe("buildSystemPrompt", () => {
     expect(onPrompt).toContain('<cloud-skill name="better-auth-fullstack">');
     expect(onPrompt).toContain('<cloud-skill name="bucketline-s3-storage-and-cdn">');
     expect(onPrompt).toContain("never run `npx create-next-app .` directly in the project root");
-    expect(onPrompt).toContain("Do not call request_cognix_cloud.");
+    expect(onPrompt).toContain("Reuse configured services.");
     expect(onPrompt).toContain("White-label communication rule");
     expect(onPrompt).toContain("### Live Cognix Cloud resource state");
     expect(onPrompt).toContain("2 live tables");

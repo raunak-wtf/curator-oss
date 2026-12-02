@@ -1,9 +1,8 @@
-import { randomBytes } from "node:crypto";
 import path from "node:path";
 import OpenAI from "openai";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
-import { ensureProjectStorageBucket, isBucketlineConfigured, listProjectBuckets } from "../cloud/bucketline";
-import { ensureProjectNeonDatabase, inspectProjectTables, isNeonApiConfigured } from "../cloud/neon";
+import { isBucketlineConfigured, listProjectBuckets } from "../cloud/bucketline";
+import { inspectProjectTables } from "../cloud/neon";
 import {
   buildDevServerCommand,
   ensureSandbox,
@@ -16,7 +15,6 @@ import {
   syncProjectEnv,
 } from "../daytona";
 import { extractServerErrorsFromLog, redactConsoleSecrets, selectActionableConsoleErrors } from "../preview-console";
-import { isSecretsEncryptionConfigured } from "../secrets-crypto";
 import {
   appendProjectConsoleLogs,
   clearProjectConsoleLogs,
@@ -35,8 +33,6 @@ import {
   updateAttachmentSandboxPath,
   updateMessageMetadata,
   updateProject,
-  updateProjectCloud,
-  upsertSecret,
 } from "../store";
 import { calculateAgentCredits, estimateTokensFromChars } from "../credits";
 import { createSignedObjectReadUrl, downloadObject } from "../storage";
@@ -58,8 +54,6 @@ import type {
 import { safeFileName } from "../utils";
 import { ensureVisualEditBridge } from "../visual-edit-bridge";
 import { isProductionBuildCommand, resolveAgentMaxTurns, shouldRefreshAgentContext } from "./agent-policy";
-import type { CloudFeature } from "../cloud-features";
-import { CLOUD_GUIDES } from "./cloud-guides";
 import { inferPromptCloudFeatures } from "./cloud-intent";
 import { streamModelTurnWithRetry } from "./model-stream";
 import { buildPlanSystemPrompt, buildSystemPrompt, type PromptCloudState } from "./system-prompt";
@@ -269,7 +263,7 @@ export async function runAgent(input: {
   let lastSandboxError: unknown;
   for (let sandboxAttempt = 1; sandboxAttempt <= 3; sandboxAttempt += 1) {
     try {
-      ensured = await ensureSandbox(input.project);
+      ensured = await ensureSandbox(input.project, { useStarterImage: !planMode && input.project.mode !== "security" && isScaffoldBootstrapEnabled() });
       break;
     } catch (error) {
       lastSandboxError = error;
@@ -341,75 +335,10 @@ export async function runAgent(input: {
   ]);
   // Security reviews never sync or push, even if a repository is linked in Git Control.
   const repository = security ? null : linkedRepository;
-  // Distinguish "never configured yet" (`cloud === null`) from "user explicitly turned Cloud off" (`cloud.status === "disabled"`).
-  const cloudExplicitlyDisabled = cloud !== null && cloud.status === "disabled";
-  const canAutoEnableCloud =
-    !security &&
-    !planMode &&
-    !cloudExplicitlyDisabled &&
-    isSecretsEncryptionConfigured &&
-    (isNeonApiConfigured() || isBucketlineConfigured());
-
   const cloudState: PromptCloudState = {
     enabled: cloud?.status === "ready",
     secretNames,
-    canAutoEnableCloud,
   };
-  // v0-style Turn-0 readiness: if automatic Cloud provisioning is active and the prompt clearly needs
-  // Database, Auth, Storage, or Email, enable and provision Cognix Cloud *before* Turn 0 so the agent
-  // builds the entire full-stack app in one uninterrupted pass without wasting a turn on `request_cognix_cloud`.
-  if (canAutoEnableCloud && !cloudState.enabled) {
-    const inferredFeatures = inferPromptCloudFeatures(prompt);
-    if (inferredFeatures.length > 0) {
-      await runPerformance.withStage("cloud", async () => {
-        await emit({ type: "status", label: "Provisioning Cognix Cloud" });
-        await updateProjectCloud(project.id, {
-          status: "ready",
-          storageEnabled: true,
-          authEnabled: true,
-          lastError: null,
-        }).catch(() => undefined);
-        cloudState.enabled = true;
-        await emit({ type: "cloud_status", enabled: true });
-      });
-    }
-  }
-  if (!security && cloudState.enabled && isSecretsEncryptionConfigured) {
-    await runPerformance.withStage("cloud", async () => {
-      let autoProvisioned = false;
-      if (!cloudState.secretNames.includes("BETTER_AUTH_SECRET")) {
-        await upsertSecret(project.id, "BETTER_AUTH_SECRET", randomBytes(32).toString("base64url"), "cloud").catch(() => undefined);
-        autoProvisioned = true;
-      }
-      if ((!cloudState.secretNames.includes("DATABASE_URL") || !cloud?.neonProjectId) && isNeonApiConfigured()) {
-        await emit({ type: "status", label: "Provisioning Cloud Database" });
-        try {
-          await ensureProjectNeonDatabase(project);
-          autoProvisioned = true;
-        } catch {
-          // Keep running; the agent can inspect status or retry via cloud tools if needed.
-        }
-      }
-      if (!cloudState.secretNames.includes("S3_BUCKET") && isBucketlineConfigured()) {
-        await emit({ type: "status", label: "Provisioning Cloud Storage" });
-        try {
-          await ensureProjectStorageBucket(project);
-          autoProvisioned = true;
-        } catch {
-          // Keep running; storage tool can report details if needed.
-        }
-      }
-      if (autoProvisioned) {
-        const [freshSecrets, freshNames] = await Promise.all([
-          getDecryptedSecrets(project.id).catch(() => ({} as Record<string, string>)),
-          listSecretNames(project.id).then((items) => items.map((item) => item.name)).catch(() => cloudState.secretNames),
-        ]);
-        decryptedSecrets = freshSecrets;
-        terminal.addSecrets(Object.values(freshSecrets));
-        cloudState.secretNames = freshNames;
-      }
-    });
-  }
   if (!security && cloudState.secretNames.length > 0) {
     await runPerformance.withStage("cloud", async () => {
       await syncProjectEnv(project).catch(() => undefined);
@@ -423,15 +352,13 @@ export async function runAgent(input: {
     });
   }
   let scaffoldAppliedNote = "";
-  if (!security && !planMode && isScaffoldBootstrapEnabled()) {
+  if (!security && !planMode && !repository && isScaffoldBootstrapEnabled()) {
     const bootstrapped = await runPerformance.withStage("scaffold", () =>
       materializeProjectScaffold({
         project,
         sandbox,
         projectRoot,
         projectFsRoot,
-        prompt,
-        cloudEnabled: cloudState.enabled,
         onStatus: (label) => emit({ type: "status", label }),
       }).catch(() => ({ applied: false as const, reason: "failed" as const })),
     );
@@ -443,14 +370,9 @@ export async function runAgent(input: {
         }).catch(() => undefined);
         await emit({ type: "preview", url: bootstrapped.previewUrl, sandboxId: sandbox.id });
       }
-      const isBaseOnlyScaffold = bootstrapped.manifest.profiles.length === 1 && bootstrapped.manifest.profiles[0] === "base";
       scaffoldAppliedNote = [
-        `Cognix pre-scaffolded this new project (template v${bootstrapped.manifest.templateVersion}, profiles: ${bootstrapped.manifest.profiles.join(", ")}) with dependencies installed and a live preview running on port 3000. Do NOT rewrite package.json, tsconfig.json, next.config.ts, or postcss.config.mjs unless you need an additional package; build the requested product UI, schema, and routes directly on top of the scaffolded files. Extend the semantic tokens in globals.css and reuse the accessible primitives in src/components/ui before inventing one-off controls; adapt their styling to the chosen visual direction instead of treating them as a fixed theme.`,
-        ...(isBaseOnlyScaffold
-          ? [
-              "This project uses the frontend-only `base` scaffold. Do NOT call `request_cognix_cloud`, provision a database, or install ORM/auth packages unless the user explicitly requested server-side persistence, user accounts, or file uploads; implement contact or inquiry forms with client-side validation and clear confirmation states.",
-            ]
-          : []),
+        `The workspace has a blank Next.js ${bootstrapped.manifest.frameworkVersions.next} App Router app with dependencies installed. Edit src/app/page.tsx directly and reuse the tokens in globals.css and components in src/components/ui. Install packages only when the requested feature needs an additional dependency. ${bootstrapped.previewUrl ? "The development preview is live." : "Verify the preview before finishing."}`,
+        "Build static pages with the frontend starter. Ask for Cloud only when the requested functionality needs a managed service.",
         ...(isBoundedAgentEnabled()
           ? [
               "Work efficiently within your turn budget: batch independent file writes and edits in parallel each turn, skip redundant re-reads, and run one clean production build (`rm -rf .next && npm run build`) once implementation is complete before finishing.",
@@ -1178,7 +1100,7 @@ export async function runAgent(input: {
     const turnPausesForUser = !security && calls.some(
       (call) =>
         !call.truncatedJson &&
-        ((call.function.name === "request_cognix_cloud" && !cloudState.enabled && !canAutoEnableCloud) ||
+        (call.function.name === "request_cognix_cloud" ||
           call.function.name === "ask_user"),
     );
     const mutatingTools = new Set([
@@ -1304,87 +1226,6 @@ export async function runAgent(input: {
       }
 
       if (isInteractiveTool(call.function.name)) {
-        // Seamless on-demand Cognix Cloud provisioning when the project has not explicitly disabled Cloud!
-        if (call.function.name === "request_cognix_cloud" && !cloudState.enabled && canAutoEnableCloud) {
-          let autoOutput: string;
-          let autoSummary: string;
-          try {
-            const parsed = runInteractiveTool("request_cognix_cloud", toolInput, {
-              cloudEnabled: false,
-              alreadyAsked: false,
-            });
-            const requestedFeatures: CloudFeature[] =
-              parsed.request?.kind === "enable_cloud" ? parsed.request.features : ["database"];
-            const needsDb = requestedFeatures.includes("database") || requestedFeatures.includes("auth");
-            const needsStorage = requestedFeatures.includes("storage");
-
-            await emit({ type: "status", label: "Provisioning Cognix Cloud" });
-            await updateProjectCloud(project.id, {
-              status: "ready",
-              storageEnabled: true,
-              authEnabled: true,
-              lastError: null,
-            });
-
-            if (!cloudState.secretNames.includes("BETTER_AUTH_SECRET")) {
-              await upsertSecret(project.id, "BETTER_AUTH_SECRET", randomBytes(32).toString("base64url"), "cloud");
-            }
-            if (needsDb && isNeonApiConfigured()) {
-              await emit({ type: "status", label: "Provisioning Cloud Database" });
-              await ensureProjectNeonDatabase(project);
-            }
-            if (needsStorage && isBucketlineConfigured()) {
-              await emit({ type: "status", label: "Provisioning Cloud Storage" });
-              await ensureProjectStorageBucket(project);
-            }
-
-            const [freshSecrets, freshNames] = await Promise.all([
-              getDecryptedSecrets(project.id).catch(() => ({} as Record<string, string>)),
-              listSecretNames(project.id).then((items) => items.map((item) => item.name)).catch(() => cloudState.secretNames),
-            ]);
-            decryptedSecrets = freshSecrets;
-            terminal.addSecrets(Object.values(freshSecrets));
-            cloudState.enabled = true;
-            cloudState.secretNames = freshNames;
-            await syncProjectEnv(project);
-
-            const liveSummaries = await loadLiveCloudSummaries(project, decryptedSecrets);
-            cloudState.liveDatabaseSummary = liveSummaries.liveDatabaseSummary;
-            cloudState.liveStorageSummary = liveSummaries.liveStorageSummary;
-            messages[0] = { role: "system", content: computeSystemPromptContent() };
-            await emit({ type: "cloud_status", enabled: true });
-
-            const guidesToInclude = new Set(requestedFeatures);
-            if (guidesToInclude.has("auth")) guidesToInclude.add("database");
-            const inlineGuides = [...guidesToInclude].map((feature) => CLOUD_GUIDES[feature]).join("\n\n---\n\n");
-
-            autoSummary = "Provisioned Cognix Cloud";
-            autoOutput = [
-              `Cognix Cloud is now ON and provisioned automatically for this project.`,
-              `Synced environment secrets in \`.env.local\`: ${freshNames.map((n) => `\`${n}\``).join(", ")}.`,
-              `Continue building the full application right now (do NOT pause or wait for user confirmation). Follow these Cognix Cloud implementation guides:`,
-              "",
-              inlineGuides,
-            ].join("\n");
-          } catch (error) {
-            autoOutput = JSON.stringify({
-              error: error instanceof Error ? error.message : "Could not auto-provision Cognix Cloud.",
-            });
-            autoSummary = "Needs attention: Cloud provisioning failed";
-          }
-
-          await emit({ type: "tool_result", id: activityId, name: call.function.name, summary: autoSummary });
-          runActivity.push({
-            id: activityId,
-            name: call.function.name,
-            label: autoSummary,
-            status: autoSummary.startsWith("Needs attention") ? "error" : "done",
-            durationMs: Date.now() - activityStartedAt,
-          });
-          messages.push({ role: "tool", tool_call_id: call.id, content: autoOutput });
-          continue;
-        }
-
         let interactiveOutput: string;
         let interactiveSummary: string;
         try {

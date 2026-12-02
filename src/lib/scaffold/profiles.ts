@@ -1,6 +1,6 @@
 import type { ScaffoldFile, ScaffoldProfile } from "./types";
 
-export const SCAFFOLD_TEMPLATE_VERSION = "1.1.0";
+export const SCAFFOLD_TEMPLATE_VERSION = "2.0.0";
 
 export const SCAFFOLD_PROFILE_ORDER: readonly ScaffoldProfile[] = [
   "base",
@@ -30,14 +30,14 @@ const BASE_TSCONFIG = `{
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "jsx": "preserve",
+    "jsx": "react-jsx",
     "incremental": true,
     "plugins": [{ "name": "next" }],
     "paths": {
       "@/*": ["./src/*"]
     }
   },
-  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts", ".next/dev/types/**/*.ts"],
   "exclude": ["node_modules"]
 }
 `;
@@ -305,18 +305,9 @@ export function EmptyState({
 `;
 
 const BASE_LAYOUT_TSX = `import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { GeistSans as geistSans } from "geist/font/sans";
+import { GeistMono as geistMono } from "geist/font/mono";
 import "./globals.css";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const metadata: Metadata = {
   title: "App Workspace",
@@ -337,19 +328,7 @@ export default function RootLayout({
 `;
 
 const BASE_PAGE_TSX = `export default function HomePage() {
-  return (
-    <main className="mx-auto flex min-h-dvh max-w-4xl flex-col items-start justify-center gap-4 px-6 py-16">
-      <p className="text-xs font-medium uppercase tracking-widest text-[var(--muted)]">
-        Workspace Ready
-      </p>
-      <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
-        Your application preview is online
-      </h1>
-      <p className="max-w-xl text-sm leading-relaxed text-[var(--muted)]">
-        Building the requested screens, data models, and interactive flows now…
-      </p>
-    </main>
-  );
+  return <main />;
 }
 `;
 
@@ -977,11 +956,12 @@ export async function sendEmail(input: {
 export const PROFILE_OVERLAYS: Record<ScaffoldProfile, ProfileOverlayDefinition> = {
   base: {
     dependencies: {
+      geist: "1.9.2",
       clsx: "2.1.1",
       "lucide-react": "0.511.0",
-      next: "15.5.4",
-      react: "19.1.0",
-      "react-dom": "19.1.0",
+      next: "16.4.6",
+      react: "19.3.1",
+      "react-dom": "19.3.1",
       "server-only": "0.0.1",
       "tailwind-merge": "3.3.0",
       zod: "3.25.76",

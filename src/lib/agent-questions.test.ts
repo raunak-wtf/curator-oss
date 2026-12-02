@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CLOUD_DECLINED_PROMPT,
-  CLOUD_ENABLED_PROMPT,
+  approvedCloudPrompt,
   cloudWireUpPromptFor,
   formatAnswers,
   questionRequestFor,
@@ -63,7 +63,7 @@ describe("agent-questions", () => {
     });
 
     it("exports non-empty approval and decline prompts", () => {
-      expect(CLOUD_ENABLED_PROMPT).toContain("Cognix Cloud");
+      expect(approvedCloudPrompt(["storage"])).toContain("Cognix Cloud for storage.");
       expect(CLOUD_DECLINED_PROMPT).toContain("Don't turn on Cognix Cloud");
     });
   });

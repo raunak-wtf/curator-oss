@@ -50,7 +50,7 @@ import { LowCreditsBanner } from "@/components/low-credits-banner";
 import { formatCredits } from "@/lib/credits";
 import { GitHubMark } from "@/components/github-mark";
 import { AgentQuestionCard, CloudRequestCard } from "@/components/agent-question-card";
-import { CLOUD_DECLINED_PROMPT, CLOUD_ENABLED_PROMPT, cloudWireUpPromptFor, formatAnswers, questionRequestFor } from "@/lib/agent-questions";
+import { approvedCloudPrompt, CLOUD_DECLINED_PROMPT, cloudWireUpPromptFor, formatAnswers, questionRequestFor } from "@/lib/agent-questions";
 import { CLOUD_FEATURES, type CloudFeature } from "@/lib/cloud-features";
 import { LoadingState, PixelLoader } from "@/components/pixel-loader";
 import { useSkillCommands } from "@/components/skills/use-skill-commands";
@@ -1870,14 +1870,14 @@ export function WorkspaceClient({
   }
 
   /** Turns Cognix Cloud on or off for the project. Returns whether the change was saved. */
-  async function changeCloudEnabled(enabled: boolean, successMessage?: string) {
+  async function changeCloudEnabled(enabled: boolean, features: CloudFeature[], successMessage?: string) {
     if (cloudBusy) return false;
     setCloudBusy(true);
     try {
       const response = await fetch(`/api/projects/${project.id}/cloud`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify({ enabled, features }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error ?? "Could not update Cognix Cloud. Try again.");
@@ -1895,35 +1895,26 @@ export function WorkspaceClient({
     }
   }
 
-  async function answerCloudRequest(enable: boolean) {
+  async function answerCloudRequest(enable: boolean, features: CloudFeature[]) {
     setCloudRequestError(null);
-    if (enable && !cloudEnabled && !(await changeCloudEnabled(true, "Cognix Cloud is on — continuing your build…"))) return;
+    if (enable && !(await changeCloudEnabled(true, features, "Cognix Cloud is on — continuing your build…"))) return;
     setChatMode("build");
-    void submitPrompt(enable ? CLOUD_ENABLED_PROMPT : CLOUD_DECLINED_PROMPT, [], [], "build", { preserveComposer: true });
+    void submitPrompt(enable ? approvedCloudPrompt(features) : CLOUD_DECLINED_PROMPT, [], [], "build", { preserveComposer: true });
   }
 
-  /**
-   * Enables or disables Cognix Cloud from the Cloud panel, and when turned on, automatically sends
-   * a wire-up instruction to the agent so Cognix connects Cloud services into the app right away.
-   */
+  /** Resume a build when the owner selects a service or answers an outstanding request. */
   async function handlePanelCloudToggle(enabled: boolean, feature?: CloudFeature) {
     if (enabled && isBuilding) {
       toast.message("Wait for the current build to finish before turning on Cognix Cloud.");
       return;
     }
     setCloudRequestError(null);
-    const changed = await changeCloudEnabled(
-      enabled,
-      enabled ? "Cognix Cloud is on — wiring it into your app…" : undefined,
-    );
-    if (!changed || !enabled || security) return;
     const lastMessage = messages[messages.length - 1];
-    const pendingCloudQuestion =
-      lastMessage?.role === "assistant" ? questionRequestFor(lastMessage) : null;
-    const wirePrompt =
-      !feature && pendingCloudQuestion?.kind === "enable_cloud"
-        ? CLOUD_ENABLED_PROMPT
-        : cloudWireUpPromptFor(feature);
+    const pending = lastMessage?.role === "assistant" ? questionRequestFor(lastMessage) : null;
+    const features = feature ? [feature] : pending?.kind === "enable_cloud" ? pending.features : [];
+    const changed = await changeCloudEnabled(enabled, features);
+    if (!changed || !enabled || security || !features.length) return;
+    const wirePrompt = feature ? cloudWireUpPromptFor(feature) : approvedCloudPrompt(features);
     setChatMode("build");
     void submitPrompt(wirePrompt, [], [], "build", { preserveComposer: true });
   }
@@ -2232,24 +2223,14 @@ export function WorkspaceClient({
                           ) : null}
                           {questionRequest && questionRequest.kind !== "pull_request" && isLatestMessage && !isBuilding ? (
                             questionRequest.kind === "enable_cloud" ? (
-                              cloudEnabled && !cloudBusy && !cloudRequestError ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void submitPrompt(CLOUD_ENABLED_PROMPT)}
-                                  className="mt-3 inline-flex h-8 items-center rounded-lg border border-white/10 bg-white/[0.04] px-3 text-[12.5px] font-medium text-white/80 hover:bg-white/[0.08] hover:text-white [@media(pointer:coarse)]:h-11"
-                                >
-                                  Cognix Cloud is on. Continue the build
-                                </button>
-                              ) : (
-                                <CloudRequestCard
-                                  reason={questionRequest.reason}
-                                  featureLabels={questionRequest.features.map((feature) => CLOUD_FEATURES[feature].label)}
-                                  busy={cloudBusy}
-                                  error={cloudRequestError}
-                                  onEnable={() => void answerCloudRequest(true)}
-                                  onDecline={() => void answerCloudRequest(false)}
-                                />
-                              )
+                              <CloudRequestCard
+                                reason={questionRequest.reason}
+                                featureLabels={questionRequest.features.map((feature) => CLOUD_FEATURES[feature].label)}
+                                busy={cloudBusy}
+                                error={cloudRequestError}
+                                onEnable={() => void answerCloudRequest(true, questionRequest.features)}
+                                onDecline={() => void answerCloudRequest(false, [])}
+                              />
                             ) : (
                               <AgentQuestionCard
                                 key={message.id}

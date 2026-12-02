@@ -15,9 +15,10 @@ import {
 } from "./composer";
 
 describe("golden scaffold composer and performance feature flags", () => {
-  it("defaults all performance rollout flags to false and parses truthy overrides safely", () => {
+  it("enables the starter by default and parses truthy overrides safely", () => {
     const emptyEnv = {} as unknown as NodeJS.ProcessEnv;
-    expect(isScaffoldBootstrapEnabled(emptyEnv)).toBe(false);
+    expect(isScaffoldBootstrapEnabled(emptyEnv)).toBe(true);
+    expect(isScaffoldBootstrapEnabled({ COGNIX_PERF_SCAFFOLD_BOOTSTRAP: "false" })).toBe(false);
     expect(isBoundedAgentEnabled(emptyEnv)).toBe(false);
     expect(isContextCompactionEnabled(emptyEnv)).toBe(false);
     expect(isOneBuildPolicyEnabled(emptyEnv)).toBe(false);
@@ -27,10 +28,9 @@ describe("golden scaffold composer and performance feature flags", () => {
       COGNIX_PERF_BOUNDED_AGENT: "true",
       COGNIX_PERF_CONTEXT_COMPACTION: "yes",
       COGNIX_PERF_ONE_BUILD: "on",
-      COGNIX_SCAFFOLD_VERSION: "1.1.0",
     } as unknown as NodeJS.ProcessEnv;
     expect(getPerformanceArchitectureMetadata(enabledEnv)).toEqual({
-      scaffoldVersion: "1.1.0",
+      scaffoldVersion: "2.0.0",
       flags: {
         scaffoldBootstrap: true,
         boundedAgent: true,
@@ -53,7 +53,10 @@ describe("golden scaffold composer and performance feature flags", () => {
       dependencies: Record<string, string>;
       scripts: Record<string, string>;
     };
-    expect(pkg.dependencies.next).toBeTruthy();
+    const lock = JSON.parse(first.files.find((file) => file.path === "package-lock.json")!.content);
+    expect(lock.packages[""].dependencies).toEqual(pkg.dependencies);
+    expect(lock.packages[""].devDependencies).toEqual(JSON.parse(pkgFile!.content).devDependencies);
+    expect(pkg.dependencies.next).toBe("16.4.6");
     expect(pkg.dependencies.pg).toBeUndefined();
     expect(pkg.dependencies["better-auth"]).toBeUndefined();
     expect(pkg.dependencies["@aws-sdk/client-s3"]).toBeUndefined();
@@ -107,6 +110,8 @@ describe("golden scaffold composer and performance feature flags", () => {
     expect(isEligibleForNewProjectScaffold(["public/__cognix_visual_edit.js", ".env.local"])).toBe(true);
     expect(isEligibleForNewProjectScaffold(["package.json", "src/app/page.tsx"])).toBe(false);
     expect(isEligibleForNewProjectScaffold(["./package.json"])).toBe(false);
+    expect(isEligibleForNewProjectScaffold(["./src", "./src/app"])).toBe(false);
+    expect(isEligibleForNewProjectScaffold(["public", "public/logo.svg"])).toBe(false);
   });
 
   it("blocks any scaffold file containing credentials or host service keys", () => {
