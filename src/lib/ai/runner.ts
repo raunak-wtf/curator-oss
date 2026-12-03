@@ -65,6 +65,7 @@ import {
   parseRunCommandOutput,
 } from "./terminal-log";
 import {
+  getBuildTimeBudgetMs,
   getPerformanceArchitectureMetadata,
   isBoundedAgentEnabled,
   isContextCompactionEnabled,
@@ -72,11 +73,12 @@ import {
   isScaffoldBootstrapEnabled,
 } from "../feature-flags";
 import { materializeProjectScaffold } from "../scaffold/bootstrap";
-import { buildDeterministicCommitMessage } from "./autofix";
+import { buildDeterministicCommitMessage, computeSafeAutofixes } from "./autofix";
 import { compactAgentMessages, shouldCompactContext, truncateCommandOutputDeterministically } from "./context-compaction";
 import { parseBuildDiagnostics } from "./diagnostic-parser";
 import { createFrontendDesignBlueprint, renderFrontendDesignBlueprint } from "./frontend-design-blueprint";
-import { createAgentLoopGuard, resolveAdaptiveTurnBudget } from "./loop-guard";
+import { createAgentLoopGuard, resolveAdaptiveTurnBudget, resolveBuildTimeBudget } from "./loop-guard";
+import { partitionToolCallBatches } from "./tool-batching";
 import { createRunPerformanceTracker } from "./run-performance";
 import { interactiveTools, isInteractiveTool, runInteractiveTool } from "./interactive-tools";
 import { cloudProviderTools, executeCloudProviderTool, isCloudProviderTool } from "./cloud-tools";
@@ -370,12 +372,14 @@ export async function runAgent(input: {
         }).catch(() => undefined);
         await emit({ type: "preview", url: bootstrapped.previewUrl, sandboxId: sandbox.id });
       }
+      const starterFilesList = bootstrapped.changedPaths.join(", ");
       scaffoldAppliedNote = [
-        `The workspace has a blank Next.js ${bootstrapped.manifest.frameworkVersions.next} App Router app with dependencies installed. Edit src/app/page.tsx directly and reuse the tokens in globals.css and components in src/components/ui. Install packages only when the requested feature needs an additional dependency. ${bootstrapped.previewUrl ? "The development preview is live." : "Verify the preview before finishing."}`,
-        "Build static pages with the frontend starter. Ask for Cloud only when the requested functionality needs a managed service.",
+        `The workspace already has a blank Next.js ${bootstrapped.manifest.frameworkVersions.next} App Router starter with dependencies installed (next, react, react-dom, tailwindcss, geist, lucide-react, clsx, tailwind-merge, zod) and these exact files present: ${starterFilesList}.`,
+        `Skip Turn-0 discovery reads of starter config files — start implementing immediately by editing src/app/globals.css, src/app/layout.tsx, src/app/page.tsx, and writing your components in parallel batches (4–6 files per turn). Install packages only when the requested feature needs an additional dependency. ${bootstrapped.previewUrl ? "The development preview is live on port 3000." : "Verify the preview before finishing."}`,
+        "Build static/client pages with the frontend starter. Ask for Cloud only when the requested functionality genuinely needs a managed database, auth, storage, or email service.",
         ...(isBoundedAgentEnabled()
           ? [
-              "Work efficiently within your turn budget: batch independent file writes and edits in parallel each turn, skip redundant re-reads, and run one clean production build (`rm -rf .next && npm run build`) once implementation is complete before finishing.",
+              "Target finishing the first working version within 3–4 minutes: batch independent file writes in parallel each turn, skip redundant re-reads, and run one clean production build (`rm -rf .next && npm run build`) once implementation is complete before finishing.",
             ]
           : []),
       ].join(" ");
@@ -646,6 +650,7 @@ export async function runAgent(input: {
     isErrorRepair: promptAlreadyContainsErrors,
   });
   let maxAgentTurns = boundedAgentEnabled ? adaptiveBudget.hardBudget : resolveAgentMaxTurns();
+  let buildTimeBudget = resolveBuildTimeBudget(adaptiveBudget.category, getBuildTimeBudgetMs());
   let wrapUpNudgeSent = false;
   // Security mode: the build tools minus the preview, plus ask_user and the pull request proposal. No commit tool.
   const securityTools = [
@@ -839,6 +844,10 @@ export async function runAgent(input: {
   try {
   let completedNaturally = false;
   for (let turn = 0; turn < maxAgentTurns; turn += 1) {
+    const elapsedBeforeTurnMs = Date.now() - runStartedAt;
+    if (boundedAgentEnabled && !security && !planMode && turn > 0 && elapsedBeforeTurnMs >= buildTimeBudget.hardStopMs) {
+      break;
+    }
     const estimatedChars = approximateMessageChars(messages);
     if (
       contextCompactionEnabled
@@ -910,22 +919,27 @@ export async function runAgent(input: {
       if (fullstackBudget > maxAgentTurns) {
         maxAgentTurns = fullstackBudget;
       }
+      buildTimeBudget = resolveBuildTimeBudget("fullstack_new", getBuildTimeBudgetMs());
     }
 
+    const turnsRemaining = maxAgentTurns - turn;
+    const msRemaining = Math.max(0, buildTimeBudget.hardStopMs - elapsedBeforeTurnMs);
     if (
       boundedAgentEnabled
       && !security
       && !planMode
       && !productionBuildPassed
       && !wrapUpNudgeSent
-      && maxAgentTurns >= 8
-      && turn === maxAgentTurns - 4
+      && (
+        (maxAgentTurns >= 8 && turn === maxAgentTurns - 4)
+        || (turn > 0 && elapsedBeforeTurnMs >= buildTimeBudget.softWrapUpMs)
+      )
     ) {
       wrapUpNudgeSent = true;
+      const secsRemaining = Math.max(20, Math.round(msRemaining / 1_000));
       messages.push({
         role: "user",
-        content:
-          "[Turn budget] You have 4 turns left in this pass. Finish any remaining files now, run one clean production build (`rm -rf .next && npm run build`), verify the live preview is healthy, and provide your concise completion summary.",
+        content: `[Build budget] About ${secsRemaining}s and ${turnsRemaining} turns remain to deliver the first working version on time. Finish any remaining core files in one parallel batch now, run one clean production build (\`rm -rf .next && npm run build\`), verify the live preview is healthy, and provide your concise completion summary.`,
       });
     }
 
@@ -953,12 +967,16 @@ export async function runAgent(input: {
 
     const modelTurnStartedAt = Date.now();
     const modelMessageChars = approximateMessageChars(messages);
+    const dynamicTurnTimeoutMs = boundedAgentEnabled && !security
+      ? Math.max(30_000, Math.min(buildTimeBudget.maxTurnTimeoutMs, Math.max(0, buildTimeBudget.hardStopMs - elapsedBeforeTurnMs) + 15_000))
+      : undefined;
     const turnResult = await runPerformance.withStage("model", async () => {
       try {
         return await streamModelTurnWithRetry({
           createStream,
           onStatus: (label) => emit({ type: "status", label }),
           onAttempt: () => runPerformance.recordModelAttempt(),
+          ...(dynamicTurnTimeoutMs ? { turnTimeoutMs: dynamicTurnTimeoutMs } : {}),
         });
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : "";
@@ -968,6 +986,7 @@ export async function runAgent(input: {
             createStream,
             onStatus: (label) => emit({ type: "status", label }),
             onAttempt: () => runPerformance.recordModelAttempt(),
+            ...(dynamicTurnTimeoutMs ? { turnTimeoutMs: dynamicTurnTimeoutMs } : {}),
           });
         } else if (nativeFilePartsEnabled && turn === 0 && isNativeFileCompatibilityError(error)) {
           nativeFilePartsEnabled = false;
@@ -983,6 +1002,7 @@ export async function runAgent(input: {
             createStream,
             onStatus: (label) => emit({ type: "status", label }),
             onAttempt: () => runPerformance.recordModelAttempt(),
+            ...(dynamicTurnTimeoutMs ? { turnTimeoutMs: dynamicTurnTimeoutMs } : {}),
           });
         } else {
           throw error;
@@ -1067,6 +1087,7 @@ export async function runAgent(input: {
           frontendBlueprint?.depth === "deep"
           && (!designGuideRead || !frontendPreviewInspected)
           && !designVerificationNudgeSent
+          && !(boundedAgentEnabled && (Date.now() - runStartedAt) >= buildTimeBudget.softWrapUpMs)
         ) {
           designVerificationNudgeSent = true;
           const missing = [
@@ -1116,7 +1137,7 @@ export async function runAgent(input: {
       GITHUB_TOOL_NAME,
     ]);
 
-    for (const call of calls) {
+    const executeSingleCall = async (call: (typeof calls)[number]): Promise<ChatCompletionMessageParam> => {
       const toolInput = parseToolInput(call.function.arguments);
       const activityStartedAt = Date.now();
       const activityId = `${call.id}#${++activitySequence}`;
@@ -1134,15 +1155,14 @@ export async function runAgent(input: {
           durationMs: 0,
           target: activityTarget(call.function.name, toolInput),
         });
-        messages.push({
+        return {
           role: "tool",
           tool_call_id: call.id,
           content: JSON.stringify({
             error:
-              "Your previous response reached the output token limit before finishing this tool call's JSON arguments. Re-issue this call now, and keep batches to at most 3–4 files per turn.",
+              "Your previous response reached the output token limit before finishing this tool call's JSON arguments. Re-issue this call now, and split very large files into smaller batches.",
           }),
-        });
-        continue;
+        };
       }
 
       if ((turnPausesForUser || pendingRequest !== null) && mutatingTools.has(call.function.name)) {
@@ -1156,39 +1176,36 @@ export async function runAgent(input: {
           durationMs: 0,
           target: activityTarget(call.function.name, toolInput),
         });
-        messages.push({
+        return {
           role: "tool",
           tool_call_id: call.id,
           content: JSON.stringify({
             skipped: true,
             reason: "Waiting for the user's answer/consent before modifying project files or running commands.",
           }),
-        });
-        continue;
+        };
       }
 
       if (security && !securityToolNames.has(call.function.name)) {
         const summary = `Needs attention: ${call.function.name} isn't available in Security mode`;
         await emit({ type: "tool_result", id: activityId, name: call.function.name, summary });
         runActivity.push({ id: activityId, name: call.function.name, label: summary, status: "error", durationMs: 0 });
-        messages.push({
+        return {
           role: "tool",
           tool_call_id: call.id,
           content: JSON.stringify({ error: "This tool isn't available in Security mode. There is no preview, and only the user commits and pushes to GitHub (propose_pull_request asks them)." }),
-        });
-        continue;
+        };
       }
 
       if (planMode && !planToolNames.has(call.function.name)) {
         const summary = `Skipped: ${call.function.name} is disabled in Plan mode`;
         await emit({ type: "tool_result", id: activityId, name: call.function.name, summary });
         runActivity.push({ id: activityId, name: call.function.name, label: summary, status: "error", durationMs: 0 });
-        messages.push({
+        return {
           role: "tool",
           tool_call_id: call.id,
           content: JSON.stringify({ error: "Plan mode is strictly read-only. Do not modify files or run commands; return your diagnosis or Markdown implementation plan instead." }),
-        });
-        continue;
+        };
       }
 
       const decision = decisions.get(call.id);
@@ -1196,15 +1213,14 @@ export async function runAgent(input: {
         const summary = `Not allowed: ${describeApproval(call.id, call.function.name, toolInput).title}`;
         await emit({ type: "tool_result", id: activityId, name: call.function.name, summary });
         runActivity.push({ id: activityId, name: call.function.name, label: summary, status: "error", durationMs: 0, target: activityTarget(call.function.name, toolInput) });
-        messages.push({
+        return {
           role: "tool",
           tool_call_id: call.id,
           content: JSON.stringify({
             error: "The user denied this action. Don't retry it.",
             ...(decision.note ? { userNote: decision.note } : {}),
           }),
-        });
-        continue;
+        };
       }
 
       if (security && call.function.name === PULL_REQUEST_TOOL_NAME) {
@@ -1221,8 +1237,7 @@ export async function runAgent(input: {
         }
         await emit({ type: "tool_result", id: activityId, name: call.function.name, summary });
         runActivity.push({ id: activityId, name: call.function.name, label: summary, status: summary.startsWith("Needs attention") ? "error" : "done", durationMs: Date.now() - activityStartedAt });
-        messages.push({ role: "tool", tool_call_id: call.id, content: output });
-        continue;
+        return { role: "tool", tool_call_id: call.id, content: output };
       }
 
       if (isInteractiveTool(call.function.name)) {
@@ -1251,8 +1266,7 @@ export async function runAgent(input: {
           status: interactiveSummary.startsWith("Needs attention") ? "error" : "done",
           durationMs: Date.now() - activityStartedAt,
         });
-        messages.push({ role: "tool", tool_call_id: call.id, content: interactiveOutput });
-        continue;
+        return { role: "tool", tool_call_id: call.id, content: interactiveOutput };
       }
 
       if (isCloudProviderTool(call.function.name)) {
@@ -1285,8 +1299,7 @@ export async function runAgent(input: {
           durationMs: Date.now() - activityStartedAt,
           target: activityTarget(call.function.name, toolInput),
         });
-        messages.push({ role: "tool", tool_call_id: call.id, content: cloudOutput });
-        continue;
+        return { role: "tool", tool_call_id: call.id, content: cloudOutput };
       }
 
       if (call.function.name === GITHUB_TOOL_NAME && repository) {
@@ -1309,8 +1322,7 @@ export async function runAgent(input: {
           status: githubInfo?.status === "error" || summary.startsWith("Needs attention") ? "error" : "done",
           durationMs: Date.now() - activityStartedAt,
         });
-        messages.push({ role: "tool", tool_call_id: call.id, content: output });
-        continue;
+        return { role: "tool", tool_call_id: call.id, content: output };
       }
 
       const commandInput = call.function.name === "run_command" && typeof toolInput === "object" && toolInput !== null
@@ -1413,6 +1425,41 @@ export async function runAgent(input: {
             if (oneBuildPolicyEnabled && wasAlreadyPassing && productionBuildPassed) {
               result.output = `${result.output}\n\n[One-build policy] Build already passed with no file changes since the last build. Proceed directly to preview verification and completion.`;
             }
+            if (boundedAgentEnabled && !productionBuildPassed && fileChanges.size > 0) {
+              const autofixCandidates = [...fileChanges.values()]
+                .filter((change): change is FileChangeSnapshot & { after: string } => typeof change.after === "string")
+                .map((change) => ({
+                  path: change.path,
+                  content: change.after,
+                }));
+              const safeFixes = computeSafeAutofixes(autofixCandidates);
+              if (safeFixes.length > 0) {
+                const appliedNotes: string[] = [];
+                for (const fix of safeFixes) {
+                  try {
+                    const applied = await executeAgentTool(project, sandbox, "write_file", {
+                      path: fix.path,
+                      content: fix.after,
+                    });
+                    loopGuard.invalidateFile(fix.path);
+                    applied.changedPaths?.forEach((filePath) => changedPaths.add(filePath));
+                    applied.fileChanges?.forEach((change) => {
+                      const existing = fileChanges.get(change.path);
+                      fileChanges.set(change.path, existing
+                        ? { path: change.path, before: existing.before, after: change.after, ...(existing.truncated || change.truncated ? { truncated: true } : {}) }
+                        : change);
+                    });
+                    appliedNotes.push(`- ${fix.path} (${fix.rule}): ${fix.description}`);
+                  } catch {
+                    // Best-effort deterministic autofix; model can still repair manually.
+                  }
+                }
+                if (appliedNotes.length > 0) {
+                  await emit({ type: "files_changed", paths: safeFixes.map((fix) => fix.path) });
+                  result.output = `${result.output}\n\n[Safe autofix applied automatically]\n${appliedNotes.join("\n")}\nFix any remaining errors above and run one clean production build.`;
+                }
+              }
+            }
           } else if (
             commandInput?.background === true &&
             productionBuildPassed &&
@@ -1488,11 +1535,40 @@ export async function runAgent(input: {
         });
       }
 
-      messages.push({
+      return {
         role: "tool",
         tool_call_id: call.id,
         content: redactConsoleSecrets(toolOutput, Object.values(decryptedSecrets)),
-      });
+      };
+    };
+
+    const orderedToolMessages: Array<ChatCompletionMessageParam | undefined> = new Array(calls.length);
+    if (turnPausesForUser || !boundedAgentEnabled) {
+      for (let idx = 0; idx < calls.length; idx += 1) {
+        orderedToolMessages[idx] = await executeSingleCall(calls[idx]);
+      }
+    } else {
+      const batches = partitionToolCallBatches(calls);
+      for (const batch of batches) {
+        if (batch.mode === "serial" || batch.items.length <= 1) {
+          for (const item of batch.items) {
+            orderedToolMessages[item.index] = await executeSingleCall(item.call);
+          }
+        } else {
+          const batchResults = await Promise.all(
+            batch.items.map(async (item) => ({
+              index: item.index,
+              message: await executeSingleCall(item.call),
+            })),
+          );
+          for (const res of batchResults) {
+            orderedToolMessages[res.index] = res.message;
+          }
+        }
+      }
+    }
+    for (const toolMessage of orderedToolMessages) {
+      if (toolMessage) messages.push(toolMessage);
     }
 
     if (pendingRequest) {

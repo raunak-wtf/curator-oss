@@ -9,7 +9,16 @@ import {
 import {
   parseBuildDiagnostics,
 } from "./diagnostic-parser";
-import { createAgentLoopGuard, resolveAdaptiveTurnBudget } from "./loop-guard";
+import { createAgentLoopGuard, resolveAdaptiveTurnBudget, resolveBuildTimeBudget } from "./loop-guard";
+import { partitionToolCallBatches } from "./tool-batching";
+import {
+  DEFAULT_BUILD_TIME_BUDGET_MS,
+  getBuildTimeBudgetMs,
+  isBoundedAgentEnabled,
+  isContextCompactionEnabled,
+  isOneBuildPolicyEnabled,
+  isScaffoldBootstrapEnabled,
+} from "../feature-flags";
 
 const baseBudgetInput = {
   mode: "build" as const,
@@ -527,5 +536,85 @@ describe("parseBuildDiagnostics", () => {
 
   it("returns an empty list for clean output", () => {
     expect(parseBuildDiagnostics("✓ Compiled successfully\n")).toEqual([]);
+  });
+});
+
+describe("resolveBuildTimeBudget", () => {
+  it("caps V1 frontend builds inside the 4–5 minute target with an earlier soft wrap-up", () => {
+    const budget = resolveBuildTimeBudget("frontend_new", 270_000);
+    expect(budget.hardStopMs).toBe(270_000);
+    expect(budget.softWrapUpMs).toBeLessThan(budget.hardStopMs);
+    expect(budget.softWrapUpMs).toBeGreaterThanOrEqual(170_000);
+    expect(budget.maxTurnTimeoutMs).toBeLessThanOrEqual(95_000);
+  });
+
+  it("gives fullstack builds slightly more headroom while staying under 5 minutes", () => {
+    const budget = resolveBuildTimeBudget("fullstack_new", 270_000);
+    expect(budget.hardStopMs).toBeLessThanOrEqual(300_000);
+    expect(budget.hardStopMs).toBeGreaterThan(270_000);
+  });
+
+  it("keeps security reviews generous", () => {
+    const budget = resolveBuildTimeBudget("security", 270_000);
+    expect(budget.hardStopMs).toBe(600_000);
+  });
+});
+
+describe("partitionToolCallBatches", () => {
+  const mkCall = (id: string, name: string, args: Record<string, unknown>, truncatedJson = false) => ({
+    id,
+    type: "function" as const,
+    function: { name, arguments: JSON.stringify(args) },
+    ...(truncatedJson ? { truncatedJson: true } : {}),
+  });
+
+  it("groups consecutive read-only tools into a parallel_read wave", () => {
+    const batches = partitionToolCallBatches([
+      mkCall("1", "list_files", {}),
+      mkCall("2", "read_file", { path: "package.json" }),
+      mkCall("3", "read_design_guide", { topic: "core" }),
+    ]);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.mode).toBe("parallel_read");
+    expect(batches[0]?.items.map((i) => i.index)).toEqual([0, 1, 2]);
+  });
+
+  it("groups disjoint write_file calls into parallel_write and splits duplicate paths", () => {
+    const batches = partitionToolCallBatches([
+      mkCall("1", "write_file", { path: "src/a.tsx", content: "a" }),
+      mkCall("2", "write_file", { path: "src/b.tsx", content: "b" }),
+      mkCall("3", "write_file", { path: "src/a.tsx", content: "a2" }),
+    ]);
+    expect(batches).toHaveLength(2);
+    expect(batches[0]?.mode).toBe("parallel_write");
+    expect(batches[0]?.items.map((i) => i.index)).toEqual([0, 1]);
+    expect(batches[1]?.mode).toBe("serial");
+    expect(batches[1]?.items.map((i) => i.index)).toEqual([2]);
+  });
+
+  it("keeps run_command and truncated calls strictly serial between parallel waves", () => {
+    const batches = partitionToolCallBatches([
+      mkCall("1", "write_file", { path: "src/a.tsx", content: "a" }),
+      mkCall("2", "write_file", { path: "src/b.tsx", content: "b" }),
+      mkCall("3", "run_command", { command: "npm run build" }),
+      mkCall("4", "inspect_preview", { routes: ["/"] }),
+      mkCall("5", "read_preview_console", {}),
+    ]);
+    expect(batches.map((b) => b.mode)).toEqual(["parallel_write", "serial", "parallel_read"]);
+  });
+});
+
+describe("feature flags default-on with instant rollback", () => {
+  it("enables all four performance optimizations by default and honors explicit false overrides", () => {
+    expect(isScaffoldBootstrapEnabled({})).toBe(true);
+    expect(isBoundedAgentEnabled({})).toBe(true);
+    expect(isContextCompactionEnabled({})).toBe(true);
+    expect(isOneBuildPolicyEnabled({})).toBe(true);
+    expect(getBuildTimeBudgetMs({})).toBe(DEFAULT_BUILD_TIME_BUDGET_MS);
+
+    expect(isBoundedAgentEnabled({ COGNIX_PERF_BOUNDED_AGENT: "false" })).toBe(false);
+    expect(isContextCompactionEnabled({ COGNIX_PERF_CONTEXT_COMPACTION: "0" })).toBe(false);
+    expect(isOneBuildPolicyEnabled({ COGNIX_PERF_ONE_BUILD: "off" })).toBe(false);
+    expect(getBuildTimeBudgetMs({ COGNIX_BUILD_TIME_BUDGET_MS: "240000" })).toBe(240_000);
   });
 });

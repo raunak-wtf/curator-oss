@@ -15,13 +15,16 @@ import {
 } from "./composer";
 
 describe("golden scaffold composer and performance feature flags", () => {
-  it("enables the starter by default and parses truthy overrides safely", () => {
+  it("enables performance flags by default and honors explicit false rollback overrides", () => {
     const emptyEnv = {} as unknown as NodeJS.ProcessEnv;
     expect(isScaffoldBootstrapEnabled(emptyEnv)).toBe(true);
     expect(isScaffoldBootstrapEnabled({ COGNIX_PERF_SCAFFOLD_BOOTSTRAP: "false" })).toBe(false);
-    expect(isBoundedAgentEnabled(emptyEnv)).toBe(false);
-    expect(isContextCompactionEnabled(emptyEnv)).toBe(false);
-    expect(isOneBuildPolicyEnabled(emptyEnv)).toBe(false);
+    expect(isBoundedAgentEnabled(emptyEnv)).toBe(true);
+    expect(isBoundedAgentEnabled({ COGNIX_PERF_BOUNDED_AGENT: "false" })).toBe(false);
+    expect(isContextCompactionEnabled(emptyEnv)).toBe(true);
+    expect(isContextCompactionEnabled({ COGNIX_PERF_CONTEXT_COMPACTION: "0" })).toBe(false);
+    expect(isOneBuildPolicyEnabled(emptyEnv)).toBe(true);
+    expect(isOneBuildPolicyEnabled({ COGNIX_PERF_ONE_BUILD: "off" })).toBe(false);
 
     const enabledEnv = {
       COGNIX_PERF_SCAFFOLD_BOOTSTRAP: "1",
@@ -31,6 +34,7 @@ describe("golden scaffold composer and performance feature flags", () => {
     } as unknown as NodeJS.ProcessEnv;
     expect(getPerformanceArchitectureMetadata(enabledEnv)).toEqual({
       scaffoldVersion: "2.0.0",
+      buildTimeBudgetMs: 270_000,
       flags: {
         scaffoldBootstrap: true,
         boundedAgent: true,

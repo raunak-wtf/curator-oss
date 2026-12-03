@@ -192,13 +192,13 @@ export type StreamTurnOptions = {
   statusThrottleMs?: number;
 };
 
-const DEFAULT_BACKOFF_MS = [1_200, 2_800, 6_000] as const;
+const DEFAULT_BACKOFF_MS = [800, 2_000] as const;
 
 export async function streamModelTurnWithRetry(options: StreamTurnOptions): Promise<StreamTurnResult> {
-  const maxAttempts = options.maxAttempts ?? 4;
-  const firstChunkTimeoutMs = options.firstChunkTimeoutMs ?? 65_000;
-  const chunkStallTimeoutMs = options.chunkStallTimeoutMs ?? 40_000;
-  const turnTimeoutMs = options.turnTimeoutMs ?? 210_000;
+  const maxAttempts = options.maxAttempts ?? 3;
+  const firstChunkTimeoutMs = options.firstChunkTimeoutMs ?? 35_000;
+  const chunkStallTimeoutMs = options.chunkStallTimeoutMs ?? 25_000;
+  const turnTimeoutMs = options.turnTimeoutMs ?? 110_000;
   const backoff = options.baseBackoffMs ?? DEFAULT_BACKOFF_MS;
   const statusThrottleMs = options.statusThrottleMs ?? 1_800;
 

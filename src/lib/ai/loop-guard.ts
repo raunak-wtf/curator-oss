@@ -6,6 +6,46 @@ export type AgentTurnBudget = {
   category: "localized_edit" | "frontend_new" | "fullstack_new" | "repair" | "plan" | "security";
 };
 
+export type BuildTimeBudget = {
+  softWrapUpMs: number;
+  hardStopMs: number;
+  maxTurnTimeoutMs: number;
+};
+
+export function resolveBuildTimeBudget(
+  category: AgentTurnBudget["category"],
+  baseBudgetMs = 270_000,
+): BuildTimeBudget {
+  const safeBase = Math.max(90_000, Math.min(600_000, Math.trunc(baseBudgetMs)));
+  if (category === "security") {
+    return { softWrapUpMs: 480_000, hardStopMs: 600_000, maxTurnTimeoutMs: 120_000 };
+  }
+  if (category === "plan") {
+    return { softWrapUpMs: 120_000, hardStopMs: 180_000, maxTurnTimeoutMs: 90_000 };
+  }
+  if (category === "localized_edit" || category === "repair") {
+    const hardStopMs = Math.round(safeBase * 0.85);
+    return {
+      softWrapUpMs: Math.round(safeBase * 0.55),
+      hardStopMs,
+      maxTurnTimeoutMs: 85_000,
+    };
+  }
+  if (category === "fullstack_new") {
+    const hardStopMs = Math.min(300_000, safeBase + 20_000);
+    return {
+      softWrapUpMs: Math.round(hardStopMs * 0.72),
+      hardStopMs,
+      maxTurnTimeoutMs: 95_000,
+    };
+  }
+  return {
+    softWrapUpMs: Math.round(safeBase * 0.67),
+    hardStopMs: safeBase,
+    maxTurnTimeoutMs: 90_000,
+  };
+}
+
 export type TurnBudgetInput = {
   mode: "build" | "plan" | "security";
   prompt: string;
