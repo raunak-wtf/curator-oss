@@ -1,20 +1,138 @@
-# Curator (Cognix) — Open-Source Full-Stack AI App Builder
+<div align="center">
 
-**Curator** (*Cognix AI App Builder*) is a production-grade, self-hostable prompt-to-full-stack-application platform built with **Next.js 16 (App Router)**, **Daytona Linux sandboxes**, and **Cognix Cloud**.
+<img src="public/cognix-logo-192.png" alt="Curator logo" width="88" height="88" />
 
-Every project runs inside its own isolated Linux container with real terminal execution, two-way GitHub sync, point-and-click visual editing, zero-downtime production publishing, custom domains, preview access controls, integrated billing & credit metering, and an autonomous **Cognix Cloud** backend stack (serverless **Neon PostgreSQL**, **Better Auth**, **S3 Object Storage & CDN**, and **Resend** transactional email).
+# Curator
+
+### Open-source AI app builder
+
+Turn a prompt into an editable full-stack app with live previews, managed cloud services, and publishing.
+
+<p>
+  <a href="https://curator.codes">Try Curator</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="https://github.com/raunak-wtf/curator-oss/issues">Report an issue</a> ·
+  <a href="#contributing">Contribute</a>
+</p>
+
+<p>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/License-MIT-34d399?style=flat-square" /></a>
+  <a href="https://github.com/raunak-wtf/curator-oss/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/raunak-wtf/curator-oss?style=flat-square&amp;color=fbbf24" /></a>
+  <a href="https://github.com/raunak-wtf/curator-oss/issues"><img alt="Open issues" src="https://img.shields.io/github/issues/raunak-wtf/curator-oss?style=flat-square&amp;color=a78bfa" /></a>
+  <a href="https://github.com/raunak-wtf/curator-oss/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/raunak-wtf/curator-oss?style=flat-square&amp;color=60a5fa" /></a>
+</p>
+
+<p>
+  <img alt="Next.js" src="https://img.shields.io/badge/Next.js-171717?style=for-the-badge&amp;logo=nextdotjs&amp;logoColor=white" />
+  <img alt="React" src="https://img.shields.io/badge/React-20232a?style=for-the-badge&amp;logo=react&amp;logoColor=61dafb" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178c6?style=for-the-badge&amp;logo=typescript&amp;logoColor=white" />
+  <img alt="Tailwind CSS" src="https://img.shields.io/badge/Tailwind_CSS-0f172a?style=for-the-badge&amp;logo=tailwindcss&amp;logoColor=38bdf8" />
+  <img alt="Neon PostgreSQL" src="https://img.shields.io/badge/Neon-003b2f?style=for-the-badge&amp;logo=neon&amp;logoColor=00e599" />
+  <img alt="Auth0" src="https://img.shields.io/badge/Auth0-eb5424?style=for-the-badge&amp;logo=auth0&amp;logoColor=white" />
+  <img alt="Temporal" src="https://img.shields.io/badge/Temporal-181918?style=for-the-badge&amp;logo=temporal&amp;logoColor=white" />
+  <img alt="Drizzle ORM" src="https://img.shields.io/badge/Drizzle-182024?style=for-the-badge&amp;logo=drizzle&amp;logoColor=c5f74f" />
+  <a href="https://www.better-auth.com/"><img alt="Better Auth" src="https://img.shields.io/badge/Better_Auth-18181b?style=for-the-badge&amp;logo=betterauth&amp;logoColor=white" /></a>
+  <a href="https://www.postgresql.org/"><img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-4169e1?style=for-the-badge&amp;logo=postgresql&amp;logoColor=white" /></a>
+  <a href="https://cloud.google.com/storage"><img alt="Google Cloud Storage" src="https://img.shields.io/badge/Google_Cloud_Storage-4285f4?style=for-the-badge&amp;logo=googlecloud&amp;logoColor=white" /></a>
+  <a href="https://resend.com/"><img alt="Resend" src="https://img.shields.io/badge/Resend-18181b?style=for-the-badge&amp;logo=resend&amp;logoColor=white" /></a>
+  <a href="https://github.com/"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-181717?style=for-the-badge&amp;logo=github&amp;logoColor=white" /></a>
+  <a href="https://www.cloudflare.com/"><img alt="Cloudflare" src="https://img.shields.io/badge/Cloudflare-f38020?style=for-the-badge&amp;logo=cloudflare&amp;logoColor=white" /></a>
+  <a href="https://caddyserver.com/"><img alt="Caddy" src="https://img.shields.io/badge/Caddy-1f88c0?style=for-the-badge&amp;logo=caddy&amp;logoColor=white" /></a>
+  <a href="https://lucide.dev/"><img alt="Lucide" src="https://img.shields.io/badge/Lucide-f56565?style=for-the-badge&amp;logo=lucide&amp;logoColor=white" /></a>
+  <a href="https://vitest.dev/"><img alt="Vitest" src="https://img.shields.io/badge/Vitest-17230f?style=for-the-badge&amp;logo=vitest&amp;logoColor=6e9f18" /></a>
+  <a href="https://cloud.curator.codes"><img alt="Bucketline S3 storage and CDN" src="https://img.shields.io/badge/Bucketline-S3_Storage_%2B_CDN-0f766e?style=for-the-badge" /></a>
+  <a href="https://dodopayments.com/"><img alt="Dodo Payments" src="https://img.shields.io/badge/Dodo_Payments-Billing-c7ee6b?style=for-the-badge" /></a>
+</p>
+
+<br />
+
+### Powered by Daytona
+
+<a href="https://www.daytona.io/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/daytonaio/daytona/main/assets/images/Daytona-logotype-white.png" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/daytonaio/daytona/main/assets/images/Daytona-logotype-black.png" />
+    <img src="https://raw.githubusercontent.com/daytonaio/daytona/main/assets/images/Daytona-logotype-black.png" alt="Daytona" width="220" />
+  </picture>
+</a>
+
+<p><strong>Supported by Daytona for Startups</strong></p>
+
+<p>
+  Daytona powers Curator's isolated app workspaces, prebuilt Next.js environments,<br />
+  terminal execution, live previews, and generated-app runtimes.
+</p>
+
+<p>
+  <a href="https://www.daytona.io/docs/"><img alt="Powered by Daytona" src="https://img.shields.io/badge/Powered_by-Daytona-18181b?style=for-the-badge" /></a>
+  <a href="https://www.daytona.io/startups"><img alt="Supported by Daytona for Startups" src="https://img.shields.io/badge/Supported_by-Daytona_for_Startups-22c55e?style=for-the-badge" /></a>
+</p>
+
+</div>
 
 ---
 
-## Support Us
+**Curator**, also named **Cognix** in the codebase, is a self-hostable prompt-to-app platform. Describe a landing page, dashboard, or full-stack product, then refine it in a workspace with chat, source files, terminal output, a live preview, and visual editing.
 
-- **Buy Me a Coffee**: [https://buymeacoffee.com/cognix/](https://buymeacoffee.com/cognix/)
-- **GitHub Sponsors**: [https://github.com/sponsors/Raunak-dev-18/](https://github.com/sponsors/Raunak-dev-18/)
-- **Support via Dodo Payments**: [https://dodo.pe/curator-oss-support](https://dodo.pe/curator-oss-support)
+Customer apps run inside isolated Daytona sandboxes. The builder manages project state, identity, provider credentials, GitHub sync, publishing, and optional Temporal execution. Cloud services are enabled with user approval when an app needs them.
+
+## At a glance
+
+| Build | Refine | Ship |
+| :--- | :--- | :--- |
+| Blank Next.js App Router starter with installed dependencies | Chat edits, source editor, diffs, and checkpoint restore | Published app subdomains and custom domains |
+| Automatic design direction and reusable UI primitives | Point-and-click visual editing and Theme Studio | Separate preview and production runtimes |
+| Opt-in PostgreSQL, authentication, uploads, and email | Runtime console and build verification | Two-way GitHub sync and source export |
+| Build, Plan, and Security modes | Persistent project knowledge and reusable skills | Durable background jobs with Temporal enabled |
+
+## Contents
+
+- [Technology stack](#technology-stack)
+- [Feature comparison](#feature-comparison-curator--cognix-vs-lovable--v0)
+- [Core capabilities](#core-capabilities-in-detail)
+- [Architecture](#architecture)
+- [Local setup](#local-setup)
+- [Environment variables](#environment-variables-reference)
+- [Self-hosting and domains](#self-hosting-the-edge-proxy-wildcard-previews--unlimited-custom-domains)
+- [Commands and verification](#commands--verification)
+- [Repository guide](#repository-guide)
+- [Security architecture](#security-architecture)
+- [Contributing](#contributing)
+- [Acknowledgments](#acknowledgments)
+- [Support](#support-the-project)
+- [License](#license)
+
+## Technology stack
+
+| Technology | Role in Curator |
+| :--- | :--- |
+| ![Next.js](https://img.shields.io/badge/Next.js-171717?logo=nextdotjs&logoColor=white) | App Router host application, server routes, and generated-app framework |
+| ![React](https://img.shields.io/badge/React-20232a?logo=react&logoColor=61dafb) · ![TypeScript](https://img.shields.io/badge/TypeScript-3178c6?logo=typescript&logoColor=white) | Typed workspace UI, agent runtime, tools, and workers |
+| ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-0f172a?logo=tailwindcss&logoColor=38bdf8) | Styling alongside Geist typography and Lucide icons |
+| [<img alt="Daytona" src="https://raw.githubusercontent.com/daytonaio/daytona/main/assets/images/Daytona-logotype-black.png" width="110" />](https://www.daytona.io/) | Per-project Linux workspaces, filesystem operations, terminal sessions, and app servers |
+| ![Neon](https://img.shields.io/badge/Neon-003b2f?logo=neon&logoColor=00e599) · ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169e1?logo=postgresql&logoColor=white) | Builder persistence and isolated customer databases |
+| ![Drizzle](https://img.shields.io/badge/Drizzle-182024?logo=drizzle&logoColor=c5f74f) | Typed schema definitions, queries, and database migrations |
+| ![Auth0](https://img.shields.io/badge/Auth0-eb5424?logo=auth0&logoColor=white) | Sign-in and sessions for people using the Curator builder |
+| ![Better Auth](https://img.shields.io/badge/Better_Auth-18181b?logo=betterauth&logoColor=white) | Authentication implemented inside generated customer apps |
+| ![Temporal](https://img.shields.io/badge/Temporal-181918?logo=temporal&logoColor=white) | Durable agent and publishing workflows, worker queues, and retries |
+| ![Google Cloud](https://img.shields.io/badge/Google_Cloud-4285f4?logo=googlecloud&logoColor=white) | Private prompt attachments stored in Google Cloud Storage |
+| ![Bucketline](https://img.shields.io/badge/Bucketline-S3_Storage_%2B_CDN-0f766e) | Bucket-scoped storage credentials and object delivery for customer apps |
+| ![Resend](https://img.shields.io/badge/Resend-18181b?logo=resend&logoColor=white) | Transactional email and sending-domain management |
+| ![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white) | Repository import, synchronization, branches, commits, and pull requests |
+| ![Dodo Payments](https://img.shields.io/badge/Dodo_Payments-Billing-c7ee6b) | Subscription checkout, customer portal, and payment webhooks |
+| ![Caddy](https://img.shields.io/badge/Caddy-1f88c0?logo=caddy&logoColor=white) · ![Cloudflare](https://img.shields.io/badge/Cloudflare-f38020?logo=cloudflare&logoColor=white) | VM edge proxy and TLS, or the Cloudflare for SaaS deployment path |
+| ![Vitest](https://img.shields.io/badge/Vitest-17230f?logo=vitest&logoColor=6e9f18) · ![ESLint](https://img.shields.io/badge/ESLint-4b32c3?logo=eslint&logoColor=white) | Automated checks, linting, and regression coverage |
+| OpenAI-compatible API | Configurable model endpoint, API key, and tool-calling coding model |
+
+The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Next.js **16.4.6**, React **19.3.1**, Tailwind CSS, Geist, and Lucide. Its locked dependencies are baked into a reusable Daytona image so new app builds can begin with an installed App Router workspace.
 
 ---
 
 ## Feature Comparison: Curator / Cognix vs. Lovable & v0
+
+<details>
+<summary>Expand the feature comparison</summary>
 
 | Feature | Curator / Cognix | Lovable | v0 (Vercel) | How Curator Implements It |
 | :--- | :---: | :---: | :---: | :--- |
@@ -39,11 +157,14 @@ Every project runs inside its own isolated Linux container with real terminal ex
 | **GitHub Security Repo Scanner** | **Yes (Built-in)** | No | No | Dedicated `/security-scanner` mode: audits external GitHub repos read-only, gates fixes via `auto`/`review` approvals & opens remediated Pull Requests |
 | **Self-Hostable & BYO Model** | **Yes (100% OSS)** | No | No | Bring any OpenAI-compatible model (OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, local vLLM) & self-host on a single VM |
 
+
+</details>
+
 ---
 
 ## Core Capabilities in Detail
 
-### 1. Autonomous Full-Stack Engineering Agent (`Build`, `Plan`, & `Security` Modes)
+### Autonomous Full-Stack Engineering Agent (`Build`, `Plan`, & `Security` Modes)
 - **Three Workspace Modes**:
   - **Build Mode**: Full tool-calling loop that scaffolds, edits, installs packages, requests approval for the Cloud services a feature needs, runs `npm run build`, verifies HTTP & console health, and serves live previews.
   - **Plan Mode**: Architectural discovery and read-only inspection that produces structured implementation plans and interactive clarifying questions (`ask_user`) before touching code.
@@ -61,22 +182,22 @@ Every project runs inside its own isolated Linux container with real terminal ex
   - Prompts, source files, tool output, and provider secrets never enter Temporal history. Workers receive only run IDs and reconstruct authorized context from Cognix storage. Credit settlement uses the run UUID as an idempotency key so Activity replay cannot charge twice.
   - Agent runs and production publishing use separate task queues and concurrency limits. The legacy in-process runner remains available as a rollback path while the feature flag is off.
 
-### 2. Native Design Intelligence & Golden Frontend Scaffold
+### Native Design Intelligence & Golden Frontend Scaffold
 - **Automatic, Contextual Activation**:
   - Frontend generation and meaningful UI edits automatically receive a compact, domain-specific design blueprint from `src/lib/ai/frontend-design-blueprint.ts`; backend-only work receives no design overhead.
   - The blueprint classifies the surface and product family, then establishes a visual north star, composition strategy, semantic color roles, typography, responsive intent, interaction states, and only the relevant lazy-loaded design playbooks.
 - **Six Integrated Design Foundations**:
   - Taste Skill provides primary art direction; Design-to-Code handles visual reference reconstruction; Impeccable drives critique and polish; Anthropic Frontend Design and Theme Factory inform distinctive identity and tokens; Oil UI adds concrete visual directions and fresh-eyes review.
   - These methods are adapted into Cognix's own internal skill runtime under `src/lib/ai/skills/`; users do not install or manually invoke them, and they are excluded from Security mode.
-- **Versioned Scaffold v1.1**:
+- **Versioned Scaffold 2.0.0**:
   - Genuinely new projects receive a deterministic Next.js/Tailwind foundation with Geist, Lucide, semantic light/dark design tokens, focus and coarse-pointer accessibility, reduced-motion behavior, and reusable Button, Field/Input, Skeleton, and Empty State primitives.
-  - Database, Better Auth, Storage, and Email remain composable overlays, so frontend-only projects do not pay for unused backend dependencies.
+  - New apps start with the base frontend scaffold. Database, Better Auth, Storage, and Email are added when the requested features need them and the owner approves Cloud. Static landing pages can go straight to the preview.
 - **Rendered Completion Gate**:
   - Substantive frontend work must load an appropriate design guide and inspect the rendered key routes after the last edit. The agent critiques hierarchy, typography, spacing, responsive composition, overflow, states, and generic AI patterns, fixes the highest-impact issues, then completes normal production-build and runtime verification.
 
 ---
 
-### 3. Cognix Cloud — Zero-Config Backend Infrastructure for Generated Apps
+### Cognix Cloud — Zero-Config Backend Infrastructure for Generated Apps
 Users describe apps in plain English without naming ORMs, auth packages, or S3 SDKs. Internal Cloud skills (`src/lib/ai/cloud-skills.ts`) detect backend requirements and ask before turning on the requested services while keeping all provider master keys strictly on the Cognix server:
 
 1. **Cognix Cloud Database (`src/lib/cloud/neon.ts`)**:
@@ -95,7 +216,7 @@ Users describe apps in plain English without naming ORMs, auth packages, or S3 S
 
 ---
 
-### 4. Visual Edit Bridge & Live Theme Studio
+### Visual Edit Bridge & Live Theme Studio
 - **Direct Element Selection (`public/__cognix_visual_edit.js`)**:
   - Click any element inside the live preview iframe to inspect computed styles, bounding boxes, text copy, and React source hints.
   - Apply instant AST-safe edits to text, colors, spacing, typography, and Tailwind classes (`/api/projects/[projectId]/visual-edit/apply`) without waiting for a full LLM turn—or pin multiple elements as visual context chips on your next chat prompt.
@@ -104,7 +225,7 @@ Users describe apps in plain English without naming ORMs, auth packages, or S3 S
 
 ---
 
-### 5. Preview Access Control, Presence Leases & Collaboration
+### Preview Access Control, Presence Leases & Collaboration
 Unpublished development previews are served on random Lovable-style subdomains (`<adjective>-<noun>-<id8>.<COGNIX_APPS_DOMAIN>`, e.g. `golden-delta-60b6e4dc.curatorsite.in`) backed by host-bound HMAC grants (`cg1.<payload>.<sig>` in `src/lib/preview-access.ts`):
 - **Owner-Only (Default)**: Only the signed-in project owner (or verified platform admin) can view the preview; workspace iframe loads automatically via short-lived host-bound owner grants.
 - **Private Email Invites (`/auth?key=<shareKey>`)**: Invite specific collaborators by email. Collaborators authenticate via Auth0 with a **verified** matching email address, receive a versioned preview session cookie, and can be revoked individually or globally in 1 click (bumping `previewAccessVersion` to invalidate existing cookies within seconds).
@@ -114,7 +235,7 @@ Unpublished development previews are served on random Lovable-style subdomains (
 
 ---
 
-### 6. Zero-Downtime Publishing, Custom Domains & Edge Routing
+### Zero-Downtime Publishing, Custom Domains & Edge Routing
 - **Isolated Production Runtime (`port 3001`)**:
   - Publishing builds an optimized production release inside `.cognix-published-<id>/current` and serves it on port `3001`—completely decoupled from ongoing live edits on port `3000`, with atomic rollback to `previous` if a build fails and pre-publish health checks (`/api/projects/[projectId]/publish-check`).
 - **Instant Subdomains & Unlimited Custom Domains**:
@@ -126,7 +247,7 @@ Unpublished development previews are served on random Lovable-style subdomains (
 
 ---
 
-### 7. Dodo Payments Billing, Effort-Based Credits & Admin Console
+### Dodo Payments Billing, Effort-Based Credits & Admin Console
 - **Subscription & Credit Ledger (`src/lib/billing/dodo.ts`, `src/lib/credits.ts`)**:
   - Built-in **$10/month Pro** subscription checkout and customer billing portal via **Dodo Payments**, verified with **Standard Webhooks** signatures and idempotent event claiming.
   - Effort-based credit metering (`90.00` monthly credits stored in integer hundredths, rollover up to `180.00` on renewal), atomic pre-run credit holds (`reserveUserAgentCredits`), exact post-run delta settlement, and automatic refunds on aborted runs.
@@ -136,7 +257,7 @@ Unpublished development previews are served on random Lovable-style subdomains (
 
 ---
 
-### 8. Cookieless Edge Analytics & Runtime Error Console
+### Cookieless Edge Analytics & Runtime Error Console
 - **Cookieless Edge Analytics (`/api/edge/analytics`)**: Privacy-preserving daily visitor hashes (no cookies or raw IP storage) tracking pageviews, unique visitors, top routes, referrers, and desktop/tablet/mobile breakdown per published app.
 - **Live Runtime Console (`/api/projects/[projectId]/console`)**: Captures client exceptions, `console.error`/`warn`, unhandled promise rejections, network failures, and Next.js SSR stack traces—automatically redacting API keys/DSNs and feeding errors to the AI agent for self-healing.
 
@@ -162,6 +283,11 @@ flowchart TB
     CloudMgr["Cognix Cloud Orchestrator\n(Server-Only Provider Keys)"]
   end
 
+  subgraph Durable["Durable Execution (when enabled)"]
+    Temporal["Temporal Cloud or Local Server"]
+    Worker["Agent and Publishing Workers"]
+  end
+
   subgraph Data["Platform Persistence"]
     HostDB[("Host Neon PostgreSQL\n(Drizzle ORM + Auto-Heal)")]
     GCS[("Private Google Cloud Storage\n(Prompt Attachments)")]
@@ -179,6 +305,10 @@ flowchart TB
   end
 
   WS --> Auth0 --> API
+  API -->|"Start workflow with run ID"| Temporal
+  Temporal --> Worker
+  Worker -->|"Persist activity and results"| HostDB
+  Worker -->|"Execute agent and publishing tools"| Sandbox
   API --> HostDB
   API --> GCS
   API --> Billing
@@ -196,7 +326,7 @@ flowchart TB
 ## Local Setup
 
 ### Prerequisites
-- **Node.js 20+** and **npm 10+**
+- **Node.js 22 LTS** and **npm 11** for an environment matching the sandbox runtime
 - A **Neon PostgreSQL** database (falls back to an ephemeral in-memory store when `DATABASE_URL` is unset for local UI testing)
 - **Auth0** Regular Web Application credentials
 - **Daytona** API key (`DAYTONA_API_KEY`)
@@ -209,7 +339,7 @@ flowchart TB
 # 1. Clone the repository and install dependencies
 git clone https://github.com/raunak-wtf/curator-oss.git
 cd curator-oss
-npm install
+npm ci
 
 # 2. Configure environment variables
 cp .env.example .env.local
@@ -217,12 +347,39 @@ cp .env.example .env.local
 # 3. Push the Drizzle schema to Neon PostgreSQL
 npm run db:push
 
-# 4. Start the app and Temporal worker in separate terminals
+# 4. Start the builder
 npm run dev
-npm run temporal:worker
 ```
 
 Open [http://localhost:3000](http://localhost:3000).
+
+#### Configure Auth0
+
+Create a Regular Web Application in Auth0 and populate the Auth0 values in your environment file. For local development, configure these application URLs.
+
+| Auth0 setting | Local value |
+| :--- | :--- |
+| Allowed Callback URLs | `http://localhost:3000/auth/callback` |
+| Allowed Logout URLs | `http://localhost:3000` |
+| Allowed Web Origins | `http://localhost:3000` |
+
+Use your builder's HTTPS origin for production. Generate `AUTH0_SECRET` with `openssl rand -hex 32` and `COGNIX_SECRETS_KEY` with `openssl rand -base64 32`.
+
+#### Enable durable background execution
+
+Configure `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_API_KEY`, and `TEMPORAL_TLS=true` for Temporal Cloud, apply the database schema, and set `COGNIX_TEMPORAL_ENABLED=true`. Start the worker in a second terminal.
+
+```bash
+npm run temporal:worker
+```
+
+For a local Temporal server, use `127.0.0.1:7233`, namespace `default`, an empty API key, and `TEMPORAL_TLS=false`. Both the web process and worker need the same environment configuration. In production, run the worker as a service alongside the builder.
+
+#### Enable customer Cloud features
+
+Set the provider management credentials for the services you offer, such as `NEON_API_KEY` and `BUCKETLINE_API_KEY`. The builder requests approval before enabling Cloud for a new app. Approving Authentication also provisions PostgreSQL. Approving Storage creates the requested bucket. Enabling Cloud from its overview grants access, with resources created as needed.
+
+See the [environment template](.env.example) for the complete configuration and the [infrastructure guide](Infra/README.md) for production networking.
 
 ---
 
@@ -282,9 +439,10 @@ All secrets remain strictly server-side (`AGENTS.md`). Never expose provider key
 | Variable | Required | Description |
 | :--- | :---: | :--- |
 | `COGNIX_PERF_SCAFFOLD_BOOTSTRAP` | Recommended | Defaults to true. New builds start with a blank Next.js 16.4.6 App Router project. Daytona caches the locked starter dependencies in its sandbox image. Older sandboxes install from the same lockfile once. |
-| `COGNIX_PERF_BOUNDED_AGENT` | Recommended | Enables task-sized turn budgets, batching guidance, and loop guards instead of the legacy open-ended loop |
-| `COGNIX_PERF_CONTEXT_COMPACTION` | Recommended | Compacts completed tool history while retaining the request, changed files, unresolved errors, and verified checks |
-| `COGNIX_PERF_ONE_BUILD` | Recommended | Prevents redundant production builds when no source file changed after a passing build |
+| `COGNIX_PERF_BOUNDED_AGENT` | Optional | Defaults to true. Enables task-sized turn budgets, batching guidance, and loop guards instead of the legacy open-ended loop |
+| `COGNIX_PERF_CONTEXT_COMPACTION` | Optional | Defaults to true. Compacts completed tool history while retaining the request, changed files, unresolved errors, and verified checks |
+| `COGNIX_PERF_ONE_BUILD` | Optional | Defaults to true. Prevents redundant production builds when no source file changed after a passing build |
+| `COGNIX_BUILD_TIME_BUDGET_MS` | Optional | Defaults to `270000` ms for the bounded agent loop, clamped to 90–600 seconds. Setup, approvals, and final verification also contribute to total elapsed time. |
 
 The public `/api/health` response exposes this non-sensitive architecture version and flag state alongside provider readiness, making production rollout verification possible without exposing credentials.
 
@@ -296,7 +454,7 @@ The public `/api/health` response exposes this non-sensitive architecture versio
 | `COGNIX_DOMAIN_CNAME_TARGET` | Custom Domains | Public CNAME target customers point subdomains at (e.g. `edge.curatorsite.in`) |
 | `COGNIX_DOMAIN_IPV4` | Optional | Public IPv4 address for customer apex/root domain `A` records |
 | `COGNIX_EDGE_SECRET` | Edge Proxy | Shared 32-byte hex secret authenticating `vm/edge-proxy.mjs` / `cloudflare/edge-worker.js` and signing preview grants |
-| `COGNIX_PUBLISHED_AUTOSTOP_MINUTES` | Optional | Idle minutes before published sandboxes scale to zero and auto-wake on visit (`15` default, `0` = continuous) |
+| `COGNIX_PUBLISHED_AUTOSTOP_MINUTES` | Optional | Idle minutes before published sandboxes scale to zero and auto-wake on visit (`0` default = continuous, positive values enable idle stopping) |
 | `CLOUDFLARE_API_TOKEN` | Optional | Cloudflare API token for Custom Hostnames / managed DNS automation |
 | `COGNIX_CF_SAAS_ZONE_ID` | Optional | Cloudflare for SaaS zone ID when using `cloudflare/edge-worker.js` |
 | `COGNIX_CF_MANAGED_DNS_ZONES` | Optional | Comma-separated operator-managed domains eligible for automatic Cloudflare DNS record creation |
@@ -349,3 +507,63 @@ npm run temporal:worker:dev  # Run workers with source watching
 - **Verified Identity & CSRF Defense**: Mutating `/api/*` endpoints enforce `Origin` CSRF validation (`src/proxy.ts`); admin access, preview invites, and cross-provider account merges require `email_verified === true`.
 - **Encrypted Secrets & Output Redaction**: Project secrets and GitHub tokens are encrypted at rest with AES-256-GCM, excluded from `.tar.gz` exports and GitHub snapshots at every directory depth, and automatically scrubbed from agent tool outputs and runtime console logs.
 - **Hardened Previews & Uploads**: Host-bound HMAC preview grants (`timingSafeEqual`), `scrypt` passcode hashing with rate limiting, strict upload CSP + `Content-Disposition: attachment` on active document types, and SSRF private/CGNAT/NAT64 IP blocks on preview probes.
+
+
+---
+
+## Repository guide
+
+| Path | Responsibility |
+| :--- | :--- |
+| `src/app/` | Next.js pages, API routes, and authenticated product surfaces |
+| `src/components/` | Workspace chat, preview, cloud panels, and reusable UI |
+| `src/lib/ai/` | Agent execution, model streaming, tools, prompts, and context management |
+| `src/lib/ai/skills/` | Contextual design intelligence and internal design guides |
+| `src/lib/scaffold/` | Versioned starter files, dependency lockfile, image, and bootstrap |
+| `src/lib/cloud/` | Neon, generated-app authentication, storage, and email integrations |
+| `src/lib/store.ts` | Builder persistence and database access |
+| `src/lib/daytona.ts` | Sandbox lifecycle, previews, environment sync, and publishing |
+| `src/lib/storage.ts` | Private builder attachment storage |
+| `src/lib/temporal/` | Durable run records, workflow definitions, and execution coordination |
+| `src/temporal/worker.ts` | Temporal worker entry point |
+| `drizzle/` | SQL migrations |
+| `Infra/` | Production setup guide, service units, TLS, and edge configuration |
+| `vm/` · `cloudflare/` | VM and Cloudflare edge implementations |
+| `benchmarks/` · `scripts/run-benchmarks.mjs` | Build performance measurements and benchmark tooling |
+| `AGENTS.md` · `CONTEXT.md` | Repository conventions and architecture context for contributors and agents |
+
+## Contributing
+
+Issues and pull requests are welcome. For a bug report, include reproduction steps, expected behavior, relevant versions, and redacted logs. For a feature proposal, describe the user workflow it improves.
+
+1. Fork the repository and create a branch for your change.
+2. Follow the local setup and read [AGENTS.md](AGENTS.md) for repository conventions.
+3. Keep changes focused and update documentation when behavior or configuration changes.
+4. Run `npm run lint`, `npm test`, and `npm run build` for code changes.
+5. Open a pull request explaining the behavior change and the checks you ran.
+
+Keep provider keys on the server. Use the existing store, sandbox, and storage modules for their respective access boundaries. Follow the interface accessibility requirements in the repository instructions.
+
+## Acknowledgments
+
+Curator's internal design guides adapt ideas from these projects. Their source references are also recorded alongside the relevant skill implementations.
+
+- [Taste Skill](https://github.com/Leonxlnx/taste-skill) provides art-direction and composition foundations.
+- [Design-to-Code](https://github.com/Atharvsinh-codez/skills) informs reference analysis and layout reconstruction.
+- [Impeccable](https://github.com/pbakaus/impeccable) informs design critique and refinement.
+- [Anthropic Skills](https://github.com/anthropics/skills) provides frontend-design and theme-factory foundations.
+- [Oil UI](https://github.com/oil-oil/oil-ui) informs visual direction and review.
+
+## Support the project
+
+If Curator helps you build, consider starring the repository, contributing a fix, or supporting development.
+
+<p>
+  <a href="https://buymeacoffee.com/cognix/"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy_Me_a_Coffee-ffdd00?style=for-the-badge&amp;logo=buymeacoffee&amp;logoColor=000000" /></a>
+  <a href="https://github.com/sponsors/Raunak-dev-18/"><img alt="GitHub Sponsors" src="https://img.shields.io/badge/GitHub_Sponsors-ea4aaa?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" /></a>
+  <a href="https://dodo.pe/curator-oss-support"><img alt="Support via Dodo Payments" src="https://img.shields.io/badge/Support_via_Dodo_Payments-c7ee6b?style=for-the-badge" /></a>
+</p>
+
+## License
+
+Curator is released under the [MIT License](LICENSE). Copyright © 2026 Raunak Singh.
