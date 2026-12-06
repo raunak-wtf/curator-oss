@@ -48,6 +48,10 @@ const KIND: Record<string, { kind: Kind; verb: string }> = {
   request_cognix_cloud: { kind: "ask", verb: "Cognix Cloud" },
   ask_user: { kind: "ask", verb: "Asked you" },
   propose_pull_request: { kind: "ask", verb: "Proposed a PR" },
+  security_map_attack_surface: { kind: "read", verb: "Map attack surface" },
+  security_static_scan: { kind: "read", verb: "Static security scan" },
+  security_audit_dependencies: { kind: "web", verb: "Audit dependencies" },
+  security_trace_dataflow: { kind: "read", verb: "Trace dataflow" },
 };
 
 function kindFor(name: string) {

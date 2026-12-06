@@ -14,6 +14,10 @@ const PARALLEL_READ_ONLY_TOOLS = new Set([
   "read_preview_console",
   "web_search",
   "fetch_url",
+  "security_map_attack_surface",
+  "security_static_scan",
+  "security_audit_dependencies",
+  "security_trace_dataflow",
 ]);
 
 export type ToolCallBatch = {

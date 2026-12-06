@@ -88,6 +88,12 @@ import { pullBeforeBuild } from "../github/sync";
 import { importSecuritySource } from "../github/security-source";
 import { SECURITY_EXCLUDED_TOOLS, buildSecurityPrompt } from "./security-prompt";
 import { APPROVAL_TOOLS, PULL_REQUEST_TOOL_NAME, describeApproval, pullRequestTool, runPullRequestProposal } from "./security-tools";
+import {
+  executeSecurityScannerTool,
+  isSecurityScannerTool,
+  loadSecurityRepoFiles,
+  securityScannerTools,
+} from "../security/scanner-tools";
 import { agentTools, executeAgentTool } from "./tools";
 
 export const isAgentConfigured = Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL);
@@ -118,6 +124,7 @@ function activityTarget(name: string, input: unknown): string | undefined {
   if (name === "neon_database" || name === "resend_email" || name === "cloud_storage") return pick("action", "bucket", "key", "name", "sql")?.slice(0, 200);
   if (name === "read_design_guide") return pick("topic")?.slice(0, 100);
   if (name === "read_cloud_guide") return pick("feature")?.slice(0, 100);
+  if (name === "security_trace_dataflow") return pick("symbol")?.slice(0, 160);
   return pick("path", "directory")?.slice(0, 300);
 }
 
@@ -652,12 +659,20 @@ export async function runAgent(input: {
   let maxAgentTurns = boundedAgentEnabled ? adaptiveBudget.hardBudget : resolveAgentMaxTurns();
   let buildTimeBudget = resolveBuildTimeBudget(adaptiveBudget.category, getBuildTimeBudgetMs());
   let wrapUpNudgeSent = false;
-  // Security mode: the build tools minus the preview, plus ask_user and the pull request proposal. No commit tool.
+  // Security mode: the build tools minus the preview, plus native read-only security analyzers, ask_user, and pull request proposal. No commit tool.
   const securityTools = [
     ...agentTools.filter((tool) => tool.type === "function" && !SECURITY_EXCLUDED_TOOLS.has(tool.function.name)),
+    ...securityScannerTools,
     ...interactiveTools.filter((tool) => tool.function.name === "ask_user"),
     pullRequestTool,
   ];
+  let securityRepoFilesPromise: Promise<Array<{ path: string; content: string }>> | null = null;
+  const getSecurityRepoFiles = () => {
+    if (!securityRepoFilesPromise) {
+      securityRepoFilesPromise = loadSecurityRepoFiles({ ...project, sandboxId: sandbox.id });
+    }
+    return securityRepoFilesPromise;
+  };
   const securityToolNames = new Set(securityTools.map((tool) => tool.function.name));
   const PLAN_READONLY_TOOLS = new Set([
     "list_files",
@@ -1223,6 +1238,41 @@ export async function runAgent(input: {
         };
       }
 
+      if (security && isSecurityScannerTool(call.function.name)) {
+        let output: string;
+        let summary: string;
+        try {
+          const cachedFiles = await getSecurityRepoFiles();
+          const result = await runPerformance.withStage("tool", () =>
+            executeSecurityScannerTool(
+              { ...project, sandboxId: sandbox.id },
+              call.function.name as Parameters<typeof executeSecurityScannerTool>[1],
+              toolInput,
+              cachedFiles,
+            ),
+          );
+          output = result.output;
+          summary = result.summary;
+        } catch (error) {
+          output = JSON.stringify({ error: error instanceof Error ? error.message : "Security analyzer failed" });
+          summary = `Needs attention: ${error instanceof Error ? error.message : "Security analyzer failed"}`.slice(0, 300);
+        }
+        await emit({ type: "tool_result", id: activityId, name: call.function.name, summary });
+        runActivity.push({
+          id: activityId,
+          name: call.function.name,
+          label: summary,
+          status: summary.startsWith("Needs attention") ? "error" : "done",
+          durationMs: Date.now() - activityStartedAt,
+          target: activityTarget(call.function.name, toolInput),
+        });
+        return {
+          role: "tool",
+          tool_call_id: call.id,
+          content: redactConsoleSecrets(output, Object.values(decryptedSecrets)),
+        };
+      }
+
       if (security && call.function.name === PULL_REQUEST_TOOL_NAME) {
         let output: string;
         let summary: string;
@@ -1381,9 +1431,11 @@ export async function runAgent(input: {
           for (const touched of result.changedPaths ?? []) {
             loopGuard.invalidateFile(touched);
           }
+          securityRepoFilesPromise = null;
           frontendPreviewInspected = false;
         } else if (call.function.name === "run_command") {
           loopGuard.invalidateAllFiles();
+          securityRepoFilesPromise = null;
         }
         if (["write_file", "edit_file", "batch_edit_files", "move_file", "delete_file", "run_command"].includes(call.function.name)) {
           previewReady = false;
