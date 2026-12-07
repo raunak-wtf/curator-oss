@@ -517,6 +517,7 @@ export async function runAgent(input: {
   let finalContent = "";
   let pendingRequest: AgentQuestionRequest | null = null;
   let totalPromptTokens = 0;
+  let totalCachedPromptTokens = 0;
   let totalCompletionTokens = 0;
   let modelTurnsExecuted = 0;
   let streamUsageOptionsSupported = true;
@@ -552,6 +553,7 @@ export async function runAgent(input: {
     const calc = calculateAgentCredits({
       mode,
       promptTokens: totalPromptTokens,
+      cachedPromptTokens: totalCachedPromptTokens,
       completionTokens: totalCompletionTokens,
       turns: Math.max(1, modelTurnsExecuted),
       toolCalls: usedTools.length,
@@ -1031,6 +1033,7 @@ export async function runAgent(input: {
     const turnPromptTokens = usage?.promptTokens ?? estimateTokensFromChars(modelMessageChars);
     const turnCompletionTokens = usage?.completionTokens ?? estimateTokensFromChars(content.length + toolArgChars);
     totalPromptTokens += turnPromptTokens;
+    totalCachedPromptTokens += usage?.cachedPromptTokens ?? 0;
     totalCompletionTokens += turnCompletionTokens;
     runPerformance.recordModelTurn({
       durationMs: Date.now() - modelTurnStartedAt,

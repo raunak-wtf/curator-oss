@@ -284,7 +284,7 @@ export function BillingClient({ viewer, initialSummary, checkoutStatus }: Billin
                 </li>
                 <li className="flex items-center gap-2">
                   <Check className="size-4 shrink-0 text-emerald-400" aria-hidden="true" />
-                  <span>Effort-based metering — quick edits cost fractions of a credit (~0.50)</span>
+                  <span>Token-based metering with automatic prompt-cache discounts (quick edits from 0.75 credits)</span>
                 </li>
                 <li className="flex items-center gap-2">
                   <Check className="size-4 shrink-0 text-emerald-400" aria-hidden="true" />
@@ -404,34 +404,36 @@ export function BillingClient({ viewer, initialSummary, checkoutStatus }: Billin
           </div>
         </section>
 
-        {/* How Credits Are Calculated (Lovable-style effort-based model) */}
+        {/* How Credits Are Calculated (Token-based model) */}
         <section className="rounded-xl border border-white/[0.08] bg-[#1c1c1c] p-5" aria-labelledby="credits-model-heading">
           <h2 id="credits-model-heading" className="text-[14px] font-semibold text-white">
             How agent credits are calculated
           </h2>
           <p className="mt-1 text-[13px] text-white/55">
-            Instead of charging a flat fee per prompt, Cognix meters credits dynamically based on the actual effort the AI agent performs.
+            Credits are metered directly from actual token usage (<span className="tabular-nums text-white/80">0.75</span> / 100K input,{" "}
+            <span className="tabular-nums text-white/80">0.20</span> / 100K cached input,{" "}
+            <span className="tabular-nums text-white/80">3.50</span> / 100K output) plus a small compute surcharge for sandbox commands and Cloud actions.
           </p>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-lg border border-white/[0.07] bg-[#161616] p-3.5">
               <p className="text-[12px] font-medium text-sky-300">Light edit</p>
-              <p className="mt-1 text-[18px] font-semibold text-white tabular-nums">~0.25 – 0.75</p>
-              <p className="mt-1 text-[11px] text-white/50">Text tweaks, styling updates, small component fixes.</p>
+              <p className="mt-1 text-[18px] font-semibold text-white tabular-nums">~0.50 – 1.00</p>
+              <p className="mt-1 text-[11px] text-white/50">Q&amp;A, copy tweaks, styling updates, small component fixes.</p>
             </div>
             <div className="rounded-lg border border-white/[0.07] bg-[#161616] p-3.5">
               <p className="text-[12px] font-medium text-indigo-300">Plan mode</p>
-              <p className="mt-1 text-[18px] font-semibold text-white tabular-nums">1.00 + research</p>
-              <p className="mt-1 text-[11px] text-white/50">1 base credit plus read-only codebase investigation effort.</p>
+              <p className="mt-1 text-[18px] font-semibold text-white tabular-nums">1.00 + tokens</p>
+              <p className="mt-1 text-[11px] text-white/50">1 base credit plus discounted read-only investigation tokens.</p>
             </div>
             <div className="rounded-lg border border-white/[0.07] bg-[#161616] p-3.5">
               <p className="text-[12px] font-medium text-amber-300">Standard feature</p>
-              <p className="mt-1 text-[18px] font-semibold text-white tabular-nums">~0.85 – 1.75</p>
-              <p className="mt-1 text-[11px] text-white/50">Multi-file UI sections, API routes, and build checks.</p>
+              <p className="mt-1 text-[18px] font-semibold text-white tabular-nums">~1.25 – 2.75</p>
+              <p className="mt-1 text-[11px] text-white/50">Multi-file UI sections, API routes, security audits, and builds.</p>
             </div>
             <div className="rounded-lg border border-white/[0.07] bg-[#161616] p-3.5">
               <p className="text-[12px] font-medium text-rose-300">Full-stack build</p>
-              <p className="mt-1 text-[18px] font-semibold text-white tabular-nums">~1.80 – 4.50+</p>
-              <p className="mt-1 text-[11px] text-white/50">Database schema, auth, storage, and multi-turn verification.</p>
+              <p className="mt-1 text-[18px] font-semibold text-white tabular-nums">~3.50 – 7.50+</p>
+              <p className="mt-1 text-[11px] text-white/50">New V1 apps with Database, Auth, Storage, and verification.</p>
             </div>
           </div>
         </section>

@@ -8,9 +8,7 @@ export const PRO_PLAN_CURRENCY = "USD";
 
 /**
  * Stored in credit hundredths (100 = 1.00 credit) to prevent floating-point drift.
- * 90.00 monthly credits at $10/mo, aligned with Lovable's effort-based scale where
- * quick edits cost ~0.50 credits, Plan mode costs 1.00 + research effort, and full-stack
- * builds cost ~1.50–4.00+ credits depending on actual agent effort.
+ * 90.00 monthly credits at $10/mo (~$0.111 / credit).
  */
 export const PRO_MONTHLY_CREDITS_HUNDREDTHS = 9_000;
 /** Unused monthly credits roll over on renewal up to 2x monthly allowance (180.00 credits). */
@@ -18,9 +16,22 @@ export const PRO_MAX_ROLLOVER_CREDITS_HUNDREDTHS = 18_000;
 /** Threshold below which a low-credit warning appears above the prompt input (3.00 credits). */
 export const LOW_CREDITS_THRESHOLD_HUNDREDTHS = 300;
 
+/**
+ * Transparent token-based metering rates (in credit hundredths per 100,000 tokens):
+ * - Uncached input tokens:  0.75 credits / 100K tokens
+ * - Cached input tokens:    0.20 credits / 100K tokens (prompt-cache discount)
+ * - Output tokens:          3.50 credits / 100K tokens
+ */
+export const CREDITS_PER_100K_INPUT_HUNDREDTHS = 75;
+export const CREDITS_PER_100K_CACHED_INPUT_HUNDREDTHS = 20;
+export const CREDITS_PER_100K_OUTPUT_HUNDREDTHS = 350;
+export const MAX_BUILD_RUN_CREDITS_HUNDREDTHS = 2_500; // 25.00 credit per-run safety cap
+export const MAX_PLAN_RUN_CREDITS_HUNDREDTHS = 600; // 6.00 credit per-run safety cap
+
 export type AgentCreditInput = {
   mode: "build" | "plan" | "security";
   promptTokens: number;
+  cachedPromptTokens?: number;
   completionTokens: number;
   turns: number;
   toolCalls: number;
@@ -31,7 +42,7 @@ export type AgentCreditInput = {
 };
 
 export type AgentCreditCalculation = {
-  /** Deducted credits in hundredths (e.g. 50 = 0.50 credits, 125 = 1.25 credits). */
+  /** Deducted credits in hundredths (e.g. 75 = 0.75 credits, 425 = 4.25 credits). */
   creditsHundredths: number;
   /** Human-readable complexity bucket. */
   complexityTier: CreditComplexityTier;
@@ -49,59 +60,59 @@ function roundToNearestFiveHundredths(hundredths: number): number {
   return Math.max(5, Math.round(hundredths / 5) * 5);
 }
 
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`;
+  return String(tokens);
+}
+
 /**
- * Calculates Lovable-style effort-based credits for an agent run.
+ * Calculates token-based credits for an agent run.
  *
- * Modeled directly after Lovable's documented credit model:
- * - Plan Mode: 1.00 base credit + variable investigation effort (tool calls & token volume).
- * - Build / Security Mode: dynamic effort-based consumption scaling smoothly with actual work:
- *   - Trivial Q&A / no code changes: ~0.25–0.50 credits
- *   - Simple UI tweak (1–2 files): ~0.50–0.75 credits
- *   - Standard feature (multiple files + build): ~0.85–1.75 credits
- *   - Full-stack build (DB/Auth/Storage + verification loop): ~1.80–4.50+ credits
+ * Primary driver is actual LLM token consumption (separating uncached input, cached input,
+ * and completion tokens), plus a small compute/cloud surcharge for sandbox commands and
+ * managed Cloud actions:
+ * - Quick Q&A / read-only:         ~0.50 credits
+ * - Light UI tweak (1–2 files):    ~0.75–1.00 credits
+ * - Plan mode:                     1.00 base credit + token usage (up to 6.00)
+ * - Standard feature / audit:      ~1.25–2.75 credits
+ * - New V1 app / full-stack build: ~3.50–7.50+ credits (capped at 25.00 per run)
  */
 export function calculateAgentCredits(input: AgentCreditInput): AgentCreditCalculation {
   const promptTokens = safeInt(input.promptTokens, 0);
+  const cachedPromptTokens = Math.min(promptTokens, safeInt(input.cachedPromptTokens ?? 0, 0));
+  const uncachedPromptTokens = Math.max(0, promptTokens - cachedPromptTokens);
   const completionTokens = safeInt(input.completionTokens, 0);
-  const turns = safeInt(input.turns, 1);
-  const toolCalls = safeInt(input.toolCalls, 0);
   const filesChanged = safeInt(input.filesChanged, 0);
   const commandsRun = safeInt(input.commandsRun, 0);
   const cloudActions = safeInt(input.cloudActions, 0);
 
-  // Token work component (hundredths of a credit)
-  const tokenEffort =
-    (promptTokens / 100_000) * 35 +
-    (completionTokens / 25_000) * 55;
+  // Core token charge in hundredths of a credit
+  const tokenCharge =
+    (uncachedPromptTokens / 100_000) * CREDITS_PER_100K_INPUT_HUNDREDTHS +
+    (cachedPromptTokens / 100_000) * CREDITS_PER_100K_CACHED_INPUT_HUNDREDTHS +
+    (completionTokens / 100_000) * CREDITS_PER_100K_OUTPUT_HUNDREDTHS;
 
   let rawHundredths: number;
 
   if (input.mode === "plan") {
-    // Lovable Plan Mode: 1.00 base credit + variable research effort
-    const researchEffort = toolCalls * 4 + tokenEffort * 0.45 + Math.max(0, turns - 1) * 4;
-    rawHundredths = Math.min(500, Math.max(100, 100 + researchEffort));
+    // Plan Mode: 1.00 base credit + discounted read-only token usage
+    rawHundredths = Math.min(MAX_PLAN_RUN_CREDITS_HUNDREDTHS, Math.max(100, 100 + tokenCharge * 0.7));
   } else {
-    // Build & Security Mode: pure effort-based metering
-    const executionEffort =
-      turns * 8 +
-      toolCalls * 4 +
-      filesChanged * 6 +
-      commandsRun * 8 +
-      cloudActions * 10;
-
-    const minFloor = filesChanged > 0 || commandsRun > 0 || cloudActions > 0 ? 50 : 25;
-    // Cap a single prompt run at 15.00 credits to protect users from runaway loops
-    rawHundredths = Math.min(1_500, Math.max(minFloor, tokenEffort + executionEffort));
+    // Build & Security Mode: token-first metering + modest sandbox/cloud overhead
+    const infraOverhead = Math.min(100, commandsRun * 5) + cloudActions * 15;
+    const minFloor = filesChanged > 0 || commandsRun > 0 || cloudActions > 0 ? 75 : 50;
+    rawHundredths = Math.min(MAX_BUILD_RUN_CREDITS_HUNDREDTHS, Math.max(minFloor, tokenCharge + infraOverhead));
   }
 
   const creditsHundredths = roundToNearestFiveHundredths(rawHundredths);
 
   const complexityTier: CreditComplexityTier =
-    creditsHundredths <= 75
+    creditsHundredths <= 100
       ? "light"
-      : creditsHundredths <= 175
+      : creditsHundredths <= 275
         ? "standard"
-        : creditsHundredths <= 350
+        : creditsHundredths <= 600
           ? "heavy"
           : "extended";
 
@@ -113,8 +124,10 @@ export function calculateAgentCredits(input: AgentCreditInput): AgentCreditCalcu
   } else {
     parts.push("Build run");
   }
+  if (promptTokens > 0 || completionTokens > 0) {
+    parts.push(`${formatCompactTokens(promptTokens)} in / ${formatCompactTokens(completionTokens)} out`);
+  }
   if (filesChanged > 0) parts.push(`${filesChanged} ${filesChanged === 1 ? "file" : "files"}`);
-  if (toolCalls > 0) parts.push(`${toolCalls} ${toolCalls === 1 ? "action" : "actions"}`);
   if (cloudActions > 0) parts.push(`${cloudActions} cloud`);
 
   return {
