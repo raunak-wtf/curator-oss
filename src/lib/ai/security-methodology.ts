@@ -12,6 +12,12 @@ export type SecurityReviewSkill = {
 /**
  * First-party Security-mode review profiles. They describe review depth, not permission
  * to run active tests or contact a deployed target.
+ *
+ * The exploit-validation and OWASP coverage discipline adapts the methodology of the
+ * Apache-2.0 Strix AI pentesting skills (https://github.com/usestrix/strix): PoC-shaped
+ * findings, OWASP Top 10:2025 category honesty, two-principal access-control proof, and
+ * root-cause fixes with re-verification. Strix's runtime (Docker exploit sandbox, Caido
+ * proxy, separate LLM keys) is deliberately not embedded; Cognix reviews stay source-only.
  */
 export const SECURITY_REVIEW_PROFILES = [
   {
@@ -66,10 +72,23 @@ export const SECURITY_REVIEW_SKILLS = [
     instructions: [
       "A candidate can be Confirmed only when the review establishes the lower-trust principal or entry point, affected principal or resource, exact source trace, strongest visible control, concrete security-boundary result, required conditions, and a minimum reproducible observed result. A suspicious pattern, missing best practice, or scanner label is not enough.",
       "If a decisive runtime, identity, deployment, policy, or configuration fact is unavailable, classify the source-grounded lead as Needs validation. Give the exact blocker and a safe, non-destructive local or owner-observed next step; do not assign a severity. Reject refuted candidates and keep defense-in-depth suggestions under Hardening.",
+      "A finding no one has executed is unconfirmed: describe static conclusions as proven-in-source, never as demonstrated impact, and reserve demonstrated language for owner-observed proof-of-concept results the user reports back.",
       "Discovery does not self-confirm. After hunting, perform a fresh skeptical verification pass that re-reads every cited location, reconstructs the strongest controls, and tries to reject or demote each candidate. Then perform a coverage-critic pass over the recon map. Because one main agent performs these passes, never describe them as independent verification.",
       "Never contact, scan, fuzz, brute-force, or exploit a deployed or shared endpoint, and never test real accounts or data. Auto approval and approval of a run_command call are not authorization for active testing; a request for a full source review is not active-test authorization either.",
       "The current shell does not prove no-egress, empty-environment, read-only-target, scratch-only, and resource containment for target-controlled code. During a scan, do not run repository scripts, tests, builds, servers, package binaries, generated code, or active DAST. Keep runtime-dependent candidates as Needs validation rather than accepting external side effects.",
       "If a future environment supplies all required containment and the user expressly authorizes a named local test, use only loopback, dummy principals and data, the smallest non-destructive input that settles the claim, strict time and resource bounds, and process cleanup. Stop as soon as the boundary result is established.",
+    ],
+  },
+  {
+    name: "exploit-validation-and-owasp-coverage",
+    description: "Prove findings like a pentester: map them to OWASP Top 10:2025, require two-principal access-control proof, and shape every finding as an owner-runnable PoC.",
+    instructions: [
+      "Map every finding and lead to its OWASP Top 10:2025 category id — A01 broken access control (including SSRF), A02 security misconfiguration, A03 software supply-chain failures, A04 cryptographic failures, A05 injection, A06 insecure design, A07 authentication failures, A08 software or data integrity failures, A09 logging and alerting failures, A10 mishandling of exceptional conditions — and for APIs to the OWASP API Security Top 10 (2023) items such as BOLA and object-property-level authorization. Label the report with the edition used; 2025 supersedes 2021 (SSRF folded into A01, supply chain expanded A03, A10 is new).",
+      "In a general review, walk the categories systematically and report each honestly: what was attempted, what was proven in source, and what a source-only review cannot settle — the runtime halves of A03/A04/A06/A08/A10, A09's logging pipeline, and anything that needs a running instance. Never present a partially assessed category as passed.",
+      "Access-control findings need two principals: prove IDOR and tenant-escalation candidates by tracing exactly what principal A can reach of principal B's resources through the object- and tenant-level filters in the real query path. If no second principal's data path can be established from source, classify the candidate Needs validation and say the cross-account check was not provable in source alone.",
+      "Give every Confirmed finding and Needs-validation lead an owner-runnable proof of concept: the smallest concrete HTTP request, payload, or query with the expected boundary-crossing result, plus the regression case that shows the fix works. Never execute the PoC yourself — the sandbox boundary keeps this review source-only — so the user can validate in minutes instead of re-deriving the attack.",
+      "When the user asks for fixes, patch the root cause — the shared authorization helper, the central sink, the default policy — not only the route that surfaced the finding. Afterwards re-trace every finding's chain through the changed source and re-run the native analyzers over the fixed paths; state plainly that the PoC itself was not executed here and invite the user to run the supplied proof.",
+      "A review that proves nothing exploitable says exactly that, within the analyzed scope — never a clean bill of health for the whole repository. Pair the zero with the reviewed and unreviewed paths and the categories that stayed unassessable.",
     ],
   },
   {
@@ -78,9 +97,9 @@ export const SECURITY_REVIEW_SKILLS = [
     instructions: [
       "Deduplicate by stable root cause, affected boundary, violated control, and shared advisory aliases (such as CVE and GHSA on the same package); correlate multiple steps when they form one attack chain. Calibrate contextual risk (reachability, authentication required, exposure, and mitigations) separately from raw CVSS, separate realistic likelihood from demonstrated impact, and anchor severity (Critical, High, Medium, Low, Info) strictly so it never exceeds demonstrated impact or inflates because a tool used an alarming label.",
       "Begin a general-review report with the profile, source reference, scope, a short posture summary, and counts by severity for Confirmed findings only. A zero-finding result is valid; never manufacture Low or Info findings to fill a report.",
-      "For each Confirmed finding, include severity, confidence, repository-relative location, lower-trust principal, affected boundary or resource, ordered source trace, strongest control considered, bounded evidence and observed result, conditions, impact, the smallest effective source fix, and a regression case.",
+      "For each Confirmed finding, include severity, confidence, repository-relative location, lower-trust principal, affected boundary or resource, ordered source trace, strongest control considered, bounded evidence and observed result, conditions, impact, its OWASP category id, the smallest effective source fix, and a regression case.",
       "Add a separate NEEDS VALIDATION section with no severity. For each lead include its source trace, possible concrete boundary result, exact blocker, and safe local or owner-observed validation plan. Keep Hardening notes and positive controls separate from vulnerabilities.",
-      "End with coverage: what was reviewed, what was blocked, deferred, or excluded, unavailable analyzers, and whether the verifier and coverage-critic passes completed. Never turn missing coverage into a clean-security claim.",
+      "End with coverage: what was reviewed, what was blocked, deferred, or excluded, unavailable analyzers, and whether the verifier and coverage-critic passes completed. For an OWASP-mapped review, add a per-category statement of attempted, proven, and not-assessable, labeled with the edition used. Never turn missing coverage into a clean-security claim.",
       "Only implement remediation when the user asks. Keep fixes narrow, preserve behavior, add a regression check where safe, and state plainly when the execution boundary prevents running target-controlled verification.",
     ],
   },

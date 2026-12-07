@@ -20,6 +20,7 @@ describe("built-in security review methodology", () => {
       "scope-recon-and-coverage",
       "source-and-tool-assisted-review",
       "bounded-validation-and-triage",
+      "exploit-validation-and-owasp-coverage",
       "risk-remediation-and-reporting",
     ]);
     expect(SECURITY_REVIEW_SKILLS.every((skill) => skill.description && skill.instructions.length >= 5)).toBe(true);
@@ -35,7 +36,22 @@ describe("built-in security review methodology", () => {
       previousIndex = index;
     }
 
-    expect(context.length).toBeLessThan(14_000);
+    expect(context.length).toBeLessThan(15_000);
+  });
+
+  it("adapts the strix pentest discipline: OWASP 2025 mapping, two-principal proof, and owner-runnable PoCs", () => {
+    const context = securityMethodologyContext();
+    expect(context).toContain("OWASP Top 10:2025");
+    expect(context).toContain("A01 broken access control (including SSRF)");
+    expect(context).toContain("BOLA and object-property-level authorization");
+    expect(context).toContain("not provable in source alone");
+    expect(context).toContain("owner-runnable proof of concept");
+    expect(context).toContain("Never execute the PoC yourself");
+    expect(context).toContain("patch the root cause");
+    expect(context).toContain("the PoC itself was not executed here");
+    expect(context).toContain("per-category statement of attempted, proven, and not-assessable");
+    expect(context).toContain("proven-in-source");
+    expect(context).toContain("never a clean bill of health");
   });
 
   it("preserves the removed engine's stages and evidence gate", () => {
