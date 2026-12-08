@@ -198,9 +198,12 @@ export async function auditDependenciesWithOsv(
   let failedBatches = 0;
   let lastError: string | undefined;
 
-  const BATCH_SIZE = 100;
-  for (let offset = 0; offset < prioritized.length; offset += BATCH_SIZE) {
-    const batch = prioritized.slice(offset, offset + BATCH_SIZE);
+  const batches: DependencyRecord[][] = [];
+  for (let offset = 0; offset < prioritized.length; offset += 100) {
+    batches.push(prioritized.slice(offset, offset + 100));
+  }
+  // maxPackages caps this at four requests, each with its own timeout.
+  const batchResults = await Promise.all(batches.map(async (batch) => {
     try {
       const response = await fetchFn("https://api.osv.dev/v1/querybatch", {
         method: "POST",
@@ -214,18 +217,34 @@ export async function auditDependenciesWithOsv(
         signal: AbortSignal.timeout(12_000),
       });
       if (!response.ok) {
-        failedBatches += 1;
-        lastError = `OSV.dev returned HTTP ${response.status}`;
-        continue;
+        return { batch, error: `OSV.dev returned HTTP ${response.status}` };
       }
-      succeededBatches += 1;
       const data = (await response.json()) as OsvBatchResponse;
+      return { batch, data };
+    } catch (error) {
+      return { batch, error: error instanceof Error ? error.message : "OSV lookup failed" };
+    }
+  }));
+
+  const packageImports = new Map<string, string[]>();
+  for (const result of batchResults) {
+    if ("error" in result) {
+      failedBatches += 1;
+      lastError = result.error;
+      continue;
+    }
+    try {
+      const { batch, data } = result;
       const results = data.results ?? [];
       for (let i = 0; i < batch.length; i += 1) {
         const vulns = results[i]?.vulns ?? [];
         if (vulns.length === 0) continue;
         const dep = batch[i];
-        const importedIn = findPackageImportsInSource(dep.name, sourceFiles);
+        let importedIn = packageImports.get(dep.name);
+        if (!importedIn) {
+          importedIn = findPackageImportsInSource(dep.name, sourceFiles);
+          packageImports.set(dep.name, importedIn);
+        }
         const ids = new Set<string>();
         const summaries: string[] = [];
         let severity = "UNKNOWN";
@@ -253,6 +272,7 @@ export async function auditDependenciesWithOsv(
           fixedVersion,
         });
       }
+      succeededBatches += 1;
     } catch (error) {
       failedBatches += 1;
       lastError = error instanceof Error ? error.message : "OSV lookup failed";

@@ -1953,10 +1953,14 @@ export function WorkspaceClient({
     setCloudFocusRequest((current) => current + 1);
   }
 
-  const terminalEntries: TerminalEntry[] = [
-    ...messages.flatMap((message) => commandsFor(message).map((command) => ({ ...command, running: false }))),
-    ...liveCommands,
-  ];
+  const savedTerminalEntries = useMemo(
+    () => messages.flatMap((message) => commandsFor(message).map((command) => ({ ...command, running: false }))),
+    [messages],
+  );
+  const terminalEntries = useMemo<TerminalEntry[]>(
+    () => [...savedTerminalEntries, ...liveCommands],
+    [savedTerminalEntries, liveCommands],
+  );
   const terminalRunning = liveCommands.some((item) => item.running);
   const consoleErrorCount = useMemo(
     () => (security ? 0 : consoleEntries.filter((entry) => entry.level === "error" && !isIgnorableConsoleError(entry)).length),
@@ -1998,7 +2002,7 @@ export function WorkspaceClient({
       return next;
     });
   }, [actionableConsoleErrors]);
-  const builds: BuildCheckpoint[] = messages.flatMap((message) => {
+  const builds = useMemo<BuildCheckpoint[]>(() => messages.flatMap((message) => {
     if (message.role !== "assistant") return [];
     const paths = changedPathsFor(message);
     if (!paths.length || message.metadata.streaming === true) return [];
@@ -2011,17 +2015,17 @@ export function WorkspaceClient({
       canRestore: checkpointCanRestore(message).canRestore,
       restored: typeof message.metadata.restoredAt === "string",
     }];
-  });
-  const latestBuild = builds.reduce<BuildCheckpoint | null>(
+  }), [messages]);
+  const latestBuild = useMemo(() => builds.reduce<BuildCheckpoint | null>(
     (latest, build) => (!latest || build.message.createdAt > latest.message.createdAt ? build : latest),
     null,
-  );
+  ), [builds]);
   const tabs: ("preview" | ToolTab)[] = security ? [...openTabs] : ["preview", ...openTabs];
   // Like Lovable: the preview is always live; the published site only changes when the user publishes again.
-  const lastChangeAt = messages.reduce<string | null>((latest, message) => {
+  const lastChangeAt = useMemo(() => messages.reduce<string | null>((latest, message) => {
     const changed = changedPathsFor(message).length > 0 || message.metadata.checkpointRestore === true;
     return changed && message.metadata.streaming !== true && (!latest || message.createdAt > latest) ? message.createdAt : latest;
-  }, null);
+  }, null), [messages]);
   const hasUnpublishedChanges = Boolean(project.publishedAt && (isBuilding || (lastChangeAt && lastChangeAt > project.publishedAt)));
   const toolButton =
     "flex size-8 items-center justify-center rounded-lg text-white/50 transition-colors hover:bg-white/[0.07] hover:text-white [@media(pointer:coarse)]:size-11";

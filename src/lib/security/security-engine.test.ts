@@ -64,6 +64,56 @@ describe("security static rule engine", () => {
 });
 
 describe("dependency extraction and OSV audit with reachability", () => {
+  it("runs at most four batches concurrently and preserves order when replies arrive in reverse", async () => {
+    const dependencies = Array.from({ length: 450 }, (_, index) => ({
+      ecosystem: "npm" as const,
+      name: `package-${index}`,
+      version: "1.0.0",
+      sourceFile: "package-lock.json",
+      isDirect: false,
+    }));
+    const replies: Array<(response: Response) => void> = [];
+    const fetchImpl: typeof fetch = async () => new Promise<Response>((resolve) => replies.push(resolve));
+    const pending = auditDependenciesWithOsv(dependencies, [], { fetchImpl, maxPackages: 450 });
+    expect(replies).toHaveLength(4);
+
+    for (let index = replies.length - 1; index >= 0; index -= 1) {
+      replies[index](Response.json({ results: [{ vulns: [{ id: `GHSA-batch-${index}` }] }] }));
+    }
+    const audit = await pending;
+    expect(audit.checkedCount).toBe(400);
+    expect(audit.osvLookupStatus).toBe("ok");
+    expect(audit.advisories.map((entry) => entry.packageName)).toEqual([
+      "package-0", "package-100", "package-200", "package-300",
+    ]);
+  });
+
+  it("retains successful results when another batch fails or has invalid JSON", async () => {
+    const dependencies = Array.from({ length: 201 }, (_, index) => ({
+      ecosystem: "npm" as const,
+      name: `package-${index}`,
+      version: "1.0.0",
+      sourceFile: "package-lock.json",
+      isDirect: false,
+    }));
+    let requestCount = 0;
+    const fetchImpl: typeof fetch = async () => {
+      requestCount += 1;
+      if (requestCount === 1) return new Response(null, { status: 503 });
+      if (requestCount === 2) return new Response("invalid JSON");
+      return Response.json({ results: [{ vulns: [{ id: "GHSA-surviving-result" }] }] });
+    };
+    const audit = await auditDependenciesWithOsv(dependencies, [], { fetchImpl });
+    expect(audit.osvLookupStatus).toBe("partial");
+    expect(audit.advisories).toHaveLength(1);
+    expect(audit.advisories[0].packageName).toBe("package-200");
+
+    const failed = await auditDependenciesWithOsv(dependencies.slice(0, 1), [], {
+      fetchImpl: async () => new Response("invalid JSON"),
+    });
+    expect(failed.osvLookupStatus).toBe("unavailable");
+  });
+
   it("extracts npm, PyPI, and Go dependencies and maps OSV advisories with source reachability", async () => {
     const files = [
       {
