@@ -130,6 +130,10 @@ function isCompleteJsonObject(raw: string): boolean {
   }
 }
 
+function isRecoverableCall(call: { name: string; arguments: string }): boolean {
+  return !!call.name.trim() && call.arguments.trimStart().startsWith("{") && isCompleteJsonObject(call.arguments);
+}
+
 /** Extracts a friendly live status label from partially streamed tool-call JSON arguments. */
 export function extractStreamingActivityLabel(toolName: string, partialArgs: string): string | null {
   if (!toolName) return null;
@@ -162,26 +166,54 @@ export function extractStreamingActivityLabel(toolName: string, partialArgs: str
   return null;
 }
 
-async function nextWithTimeout<T>(
-  iterator: AsyncIterator<T>,
-  timeoutMs: number,
-  onTimeout: () => ModelStreamTimeoutError,
-): Promise<IteratorResult<T>> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
+// Each operation owns its timer. A completed connection must never abort a later read.
+async function waitForStream<T>(
+  operation: () => Promise<T>,
+  controller: AbortController,
+  deadline: number,
+  limitMs: number,
+  kind: "first_chunk_timeout" | "chunk_stall_timeout",
+): Promise<T> {
+  const remaining = deadline - Date.now();
+  const timeout = () => {
+    const error = remaining <= limitMs
+      ? new ModelStreamTimeoutError("turn_timeout", "Model response exceeded the turn time limit.")
+      : new ModelStreamTimeoutError(kind, kind === "first_chunk_timeout"
+        ? "Model took too long to start responding."
+        : "Model stream stalled without new tokens.");
+    controller.abort(error);
+    return error;
+  };
+  if (remaining <= 0) throw timeout();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      iterator.next(),
+      operation(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(onTimeout()), timeoutMs);
+        timer = setTimeout(() => reject(timeout()), Math.min(limitMs, remaining));
       }),
     ]);
   } finally {
-    if (timer) clearTimeout(timer);
+    clearTimeout(timer);
   }
 }
 
+export type StreamDiagnostics = {
+  attempt: number;
+  durationMs: number;
+  firstChunkMs: number | null;
+  chunkCount: number;
+  reasoningChunks: number;
+  outcome: "completed" | "recovered" | "failed";
+  reason: string;
+  usage: StreamUsage | null;
+};
+
 export type StreamTurnOptions = {
-  createStream: (signal: AbortSignal) => Promise<AsyncIterable<StreamChunkLike>>;
+  createStream: (signal: AbortSignal, reduceReasoning: boolean) => Promise<AsyncIterable<StreamChunkLike>>;
+  onDiagnostic?: (data: StreamDiagnostics) => void;
+  deadlineMs?: number;
+  extendedTurnTimeoutMs?: number;
   onStatus?: (label: string) => void | Promise<void>;
   onAttempt?: (attempt: number) => void | Promise<void>;
   maxAttempts?: number;
@@ -203,42 +235,33 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
   const statusThrottleMs = options.statusThrottleMs ?? 1_800;
 
   let lastError: unknown;
+  let reduceReasoning = false;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     await options.onAttempt?.(attempt);
     const controller = new AbortController();
-    const turnDeadlineTimer = setTimeout(() => {
-      controller.abort(
-        new ModelStreamTimeoutError(
-          "turn_timeout",
-          `Model response exceeded ${Math.round(turnTimeoutMs / 1000)}s turn limit.`,
-        ),
-      );
-    }, turnTimeoutMs);
+    const started = Date.now();
+    const limit = options.deadlineMs ?? Infinity;
+    let deadline = Math.min(started + turnTimeoutMs, limit);
+    let firstChunkMs: number | null = null;
+    let reasoningChunks = 0;
+    let content = "";
+    let finishReason: string | null = null;
+    let chunkCount = 0;
+    let usage: StreamUsage | null = null;
+    const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
+    const report = (outcome: StreamDiagnostics["outcome"], reason: string) =>
+      options.onDiagnostic?.({ attempt, durationMs: Date.now() - started, firstChunkMs,
+        chunkCount, reasoningChunks, outcome, reason, usage });
+    const failureKind = (error: unknown) =>
+      error instanceof ModelStreamTimeoutError ? error.kind : "provider_error";
 
     try {
-      const iterable = await Promise.race([
-        options.createStream(controller.signal),
-        new Promise<never>((_, reject) => {
-          const connectTimer = setTimeout(() => {
-            const err = new ModelStreamTimeoutError(
-              "first_chunk_timeout",
-              `Model did not start responding within ${Math.round(firstChunkTimeoutMs / 1000)}s.`,
-            );
-            controller.abort(err);
-            reject(err);
-          }, firstChunkTimeoutMs);
-          controller.signal.addEventListener("abort", () => clearTimeout(connectTimer), { once: true });
-        }),
-      ]);
-
+      const iterable = await waitForStream(
+        () => options.createStream(controller.signal, reduceReasoning), controller, deadline,
+        firstChunkTimeoutMs, "first_chunk_timeout",
+      );
       const iterator = iterable[Symbol.asyncIterator]();
-      let content = "";
-      let finishReason: string | null = null;
-      let chunkCount = 0;
-      let usage: StreamUsage | null = null;
-      const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
-
       let lastStatusLabel = "";
       let lastStatusAt = 0;
       let emittedReasoningHint = false;
@@ -253,27 +276,22 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
         await options.onStatus(label);
       };
 
+      let interruption: string | undefined;
       try {
         while (true) {
-          if (controller.signal.aborted) {
-            throw controller.signal.reason instanceof Error
-              ? controller.signal.reason
-              : new ModelStreamTimeoutError("turn_timeout", "Model turn timed out.");
+          let step: IteratorResult<StreamChunkLike>;
+          try {
+            step = await waitForStream(() => iterator.next(), controller, deadline,
+              chunkCount ? chunkStallTimeoutMs : firstChunkTimeoutMs,
+              chunkCount ? "chunk_stall_timeout" : "first_chunk_timeout");
+          } catch (error) {
+            // Only salvage complete calls from this attempt. Never merge calls across retries.
+            if (!isRetryableModelError(error) || ![...toolCalls.values()].some(isRecoverableCall)) throw error;
+            interruption = failureKind(error);
+            break;
           }
-
-          const waitMs = chunkCount === 0 ? firstChunkTimeoutMs : chunkStallTimeoutMs;
-          const step = await nextWithTimeout(iterator, waitMs, () => {
-            const err = new ModelStreamTimeoutError(
-              chunkCount === 0 ? "first_chunk_timeout" : "chunk_stall_timeout",
-              chunkCount === 0
-                ? `Model sent no output within ${Math.round(firstChunkTimeoutMs / 1000)}s.`
-                : `Model stream stalled for ${Math.round(chunkStallTimeoutMs / 1000)}s without new tokens.`,
-            );
-            controller.abort(err);
-            return err;
-          });
-
           if (step.done) break;
+          firstChunkMs ??= Date.now() - started;
           chunkCount += 1;
 
           if (step.value.usage) {
@@ -303,6 +321,10 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
           }
 
           const hasReasoning = Boolean(delta.reasoning_content || delta.reasoning);
+          if (hasReasoning) reasoningChunks++;
+          if (hasReasoning || delta.tool_calls?.length) {
+            deadline = Math.min(limit, started + Math.max(turnTimeoutMs, options.extendedTurnTimeoutMs ?? 0));
+          }
           if (hasReasoning && !emittedReasoningHint && toolCalls.size === 0 && Date.now() - streamStartedAt > 3_000) {
             emittedReasoningHint = true;
             await maybeEmitStatus("Planning next build steps");
@@ -325,15 +347,15 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
         void iterator.return?.().catch(() => undefined);
       }
 
-      // Guard against custom proxy "empty 200 OK" streams where upstream closed before emitting anything.
-      if (!content.trim() && toolCalls.size === 0 && (chunkCount === 0 || finishReason === null)) {
-        throw new ModelStreamTimeoutError(
-          "empty_stream",
-          "Model stream closed without returning any text or tool calls.",
-        );
+      const available = [...toolCalls.entries()];
+      if (finishReason === null && available.length) interruption ??= "early_eof";
+      const entries = interruption ? available.filter(([, call]) => isRecoverableCall(call)) : available;
+      if ((!content.trim() || interruption) && !entries.some(([, call]) => call.name.trim())
+        && finishReason !== "content_filter") {
+        throw new ModelStreamTimeoutError("empty_stream", "Model stream closed without returning any text or tool calls.");
       }
 
-      const calls: AccumulatedToolCall[] = [...toolCalls.entries()]
+      const calls: AccumulatedToolCall[] = entries
         .sort(([a], [b]) => a - b)
         .filter(([, call]) => call.name.trim().length > 0)
         .map(([, call]) => {
@@ -348,6 +370,10 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
           };
         });
 
+      const finish = finishReason === null ? "eof"
+        : ["stop", "tool_calls", "length", "content_filter", "function_call"].includes(finishReason)
+          ? finishReason : "other";
+      report(interruption ? "recovered" : "completed", interruption ?? finish);
       return {
         content,
         calls,
@@ -356,6 +382,8 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
         usage,
       };
     } catch (error) {
+      report("failed", failureKind(error));
+      if (reasoningChunks && error instanceof ModelStreamTimeoutError) reduceReasoning = true;
       lastError = error;
       if (attempt >= maxAttempts || !isRetryableModelError(error)) {
         throw error;
@@ -366,6 +394,7 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
       const jitter = Math.floor(Math.random() * 350);
       const delayMs = explicitWait ?? baseWait + jitter;
 
+      if (Date.now() + delayMs >= limit) throw error;
       const statusCode =
         error && typeof error === "object" && "status" in error && typeof error.status === "number"
           ? error.status
@@ -386,8 +415,6 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
       }
 
       await new Promise((resolve) => setTimeout(resolve, delayMs));
-    } finally {
-      clearTimeout(turnDeadlineTimer);
     }
   }
 

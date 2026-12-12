@@ -521,6 +521,9 @@ export async function runAgent(input: {
   let totalCompletionTokens = 0;
   let modelTurnsExecuted = 0;
   let streamUsageOptionsSupported = true;
+  // Only send this optional field on the tested Cloudflare DeepSeek integration.
+  let supportsReasoningFallback = /^https:\/\/api\.cloudflare\.com\//i.test(process.env.OPENAI_BASE_URL ?? "")
+    && process.env.OPENAI_MODEL?.startsWith("@cf/deepseek-ai/deepseek-v4.1-flash") === true;
 
   const CLOUD_ACTION_TOOLS = new Set(["neon_database", "cloud_storage", "resend_email", "request_cognix_cloud"]);
 
@@ -968,13 +971,14 @@ export async function runAgent(input: {
       ...(cloudState.enabled ? cloudProviderTools : []),
       ...(repository ? [githubTool] : []),
     ];
-    const createStream = (signal: AbortSignal) =>
-      client.chat.completions.create(
+    const createStream = async (signal: AbortSignal, reduceReasoning: boolean) => {
+      const request = (disableReasoning: boolean) => client.chat.completions.create(
         {
           model: process.env.OPENAI_MODEL!,
           messages,
           tools: security ? securityTools : planMode ? planTools : buildTools,
           tool_choice: "auto",
+          ...(disableReasoning ? { reasoning_effort: "none" as const } : {}),
           stream: true,
           ...(streamUsageOptionsSupported ? { stream_options: { include_usage: true } } : {}),
           temperature: 0.2,
@@ -982,29 +986,37 @@ export async function runAgent(input: {
         { signal },
       );
 
+      if (!reduceReasoning || !supportsReasoningFallback) return request(false);
+      try {
+        return await request(true);
+      } catch (error) {
+        if (!(error instanceof OpenAI.APIError) || ![400, 422].includes(error.status ?? 0)
+          || !/reasoning/i.test(error.message)) throw error;
+        supportsReasoningFallback = false;
+        return request(false);
+      }
+    };
+
     const modelTurnStartedAt = Date.now();
     const modelMessageChars = approximateMessageChars(messages);
-    const dynamicTurnTimeoutMs = boundedAgentEnabled && !security
-      ? Math.max(30_000, Math.min(buildTimeBudget.maxTurnTimeoutMs, Math.max(0, buildTimeBudget.hardStopMs - elapsedBeforeTurnMs) + 15_000))
-      : undefined;
+    const bounded = boundedAgentEnabled && !security;
+    const runTurn = () => streamModelTurnWithRetry({
+      createStream,
+      onStatus: (label) => emit({ type: "status", label }),
+      onAttempt: () => runPerformance.recordModelAttempt(),
+      onDiagnostic: (metrics) => console.info("agent.model_stream", { projectId: project.id, turn, ...metrics }),
+      turnTimeoutMs: bounded ? buildTimeBudget.maxTurnTimeoutMs : undefined,
+      extendedTurnTimeoutMs: !planMode && !security ? 180_000 : undefined,
+      deadlineMs: bounded && !planMode ? runStartedAt + buildTimeBudget.hardStopMs + 15_000 : undefined,
+    });
     const turnResult = await runPerformance.withStage("model", async () => {
       try {
-        return await streamModelTurnWithRetry({
-          createStream,
-          onStatus: (label) => emit({ type: "status", label }),
-          onAttempt: () => runPerformance.recordModelAttempt(),
-          ...(dynamicTurnTimeoutMs ? { turnTimeoutMs: dynamicTurnTimeoutMs } : {}),
-        });
+        return await runTurn();
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : "";
         if (streamUsageOptionsSupported && /stream_options|include_usage|unknown field|extra_forbidden|unrecognized/i.test(errMsg)) {
           streamUsageOptionsSupported = false;
-          return await streamModelTurnWithRetry({
-            createStream,
-            onStatus: (label) => emit({ type: "status", label }),
-            onAttempt: () => runPerformance.recordModelAttempt(),
-            ...(dynamicTurnTimeoutMs ? { turnTimeoutMs: dynamicTurnTimeoutMs } : {}),
-          });
+          return await runTurn();
         } else if (nativeFilePartsEnabled && turn === 0 && isNativeFileCompatibilityError(error)) {
           nativeFilePartsEnabled = false;
           messages[currentUserMessageIndex] = {
@@ -1015,12 +1027,7 @@ export async function runAgent(input: {
             }),
           };
           await emit({ type: "status", label: "Opening attachments in compatibility mode" });
-          return await streamModelTurnWithRetry({
-            createStream,
-            onStatus: (label) => emit({ type: "status", label }),
-            onAttempt: () => runPerformance.recordModelAttempt(),
-            ...(dynamicTurnTimeoutMs ? { turnTimeoutMs: dynamicTurnTimeoutMs } : {}),
-          });
+          return await runTurn();
         } else {
           throw error;
         }

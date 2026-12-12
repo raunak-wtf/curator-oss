@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   extractStreamingActivityLabel,
   isRetryableModelError,
@@ -13,6 +13,79 @@ async function* chunksFromArray(items: StreamChunkLike[], delayMs = 0): AsyncIte
     yield item;
   }
 }
+
+describe("stream deadlines and recovery", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("keeps a healthy reasoning stream alive past connection and base turn limits", async () => {
+    vi.useFakeTimers();
+    const aborted = vi.fn();
+    const report = vi.fn();
+    const result = streamModelTurnWithRetry({
+      maxAttempts: 1,
+      turnTimeoutMs: 90_000,
+      extendedTurnTimeoutMs: 180_000,
+      onDiagnostic: report,
+      createStream: async (signal) => {
+        signal.addEventListener("abort", aborted);
+        return chunksFromArray([
+          ...Array.from({ length: 5 }, () => ({ choices: [{ delta: { reasoning_content: "private" } }] })),
+          { choices: [{ delta: { content: "finished" }, finish_reason: "stop" }] },
+          { usage: { completion_tokens: 123 } },
+        ], 20_000);
+      },
+    });
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect((await result).content).toBe("finished");
+    expect(aborted).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({
+      outcome: "completed", firstChunkMs: 20_000, durationMs: 140_000, reasoningChunks: 5,
+      usage: expect.objectContaining({ completionTokens: 123 }),
+    }));
+    expect(JSON.stringify(report.mock.calls)).not.toContain("private");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["connection", "read"])("enforces a shared deadline even if a %s ignores abort", async (phase) => {
+    vi.useFakeTimers();
+    const createStream = vi.fn(async () => phase === "connection"
+      ? new Promise<AsyncIterable<StreamChunkLike>>(() => {})
+      : chunksFromArray([{ choices: [{ delta: { reasoning: "thinking" } }] }], 40_000));
+    const result = streamModelTurnWithRetry({ createStream, deadlineMs: Date.now() + 10_000 });
+    const check = expect(result).rejects.toMatchObject({ kind: "turn_timeout" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await check;
+    expect(createStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests reduced reasoning on retry after a reasoning-only response", async () => {
+    vi.useFakeTimers();
+    const flags: boolean[] = [];
+    const result = streamModelTurnWithRetry({
+      createStream: async (_, reduced) => {
+        flags.push(reduced);
+        return chunksFromArray([{ choices: [{ delta: reduced ? { content: "done" } : { reasoning: "thinking" }, finish_reason: "stop" }] }]);
+      },
+    });
+    await vi.runAllTimersAsync();
+    expect((await result).content).toBe("done");
+    expect(flags).toEqual([false, true]);
+  });
+
+  it("keeps complete calls once and discards unfinished siblings on a disconnect", async () => {
+    const createStream = vi.fn(async () => (async function* () {
+      yield { choices: [{ delta: { tool_calls: [
+        { index: 0, id: "keep", function: { name: "read_file", arguments: '{"path":"a"}' } },
+        { index: 1, id: "drop", function: { name: "write_file", arguments: '{"path":' } },
+        { index: 2, id: "empty", function: { name: "run_command" } },
+      ] } }] };
+      throw new Error("ECONNRESET");
+    })());
+    const result = await streamModelTurnWithRetry({ createStream });
+    expect(createStream).toHaveBeenCalledTimes(1);
+    expect(result.calls.map(call => call.id)).toEqual(["keep"]);
+  });
+});
 
 describe("model-stream resilience & retries", () => {
   it("retries automatically when a stream stalls mid-flight and succeeds on the next attempt", async () => {
