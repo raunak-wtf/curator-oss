@@ -1,5 +1,34 @@
 # Curator reliability roadmap
 
+## Production-model follow-up, 2026-12-14
+
+The [seven baseline runs](benchmarks/results/production-model-2026-12-14.json) used the worker's Olympus Apex connection and disposable projects. Six emitted a preview after scaffolding. Five stopped at checkpoints, notes completed with an unverified redirect and chat timed out. Browser interactions and screenshot fidelity still need independent grading.
+
+- [x] Give Apex up to 70 seconds for response startup, limit retries and skip attempts without a useful time window. Allow one compatibility fallback without optional usage reporting on an unsupported field error.
+- [x] Extend the time budget by at most two minutes for recent writes and successful builds. Repeated inspection alone earns no extension.
+- [x] Skip redundant, simple root build commands when a prior successful build and the Next build identifier and file metadata match. Keep compound commands, flags and background tasks outside reuse.
+- [x] Include Playwright and Chromium in new starter images. In a disposable Daytona sandbox, verify a responsive page, mobile overflow, a client-side exception and build revision invalidation.
+- [ ] Repeat all seven cases across multiple trials. Distinguish redirects from errors, check interactive behavior and measure the full cost of failed attempts.
+
+## Generation and performance review, 2026-12-14
+
+The four historical marketing canaries ran for 379–855 seconds. All reached 22 turns, returned a checkpoint and served the home page. Every probe for `/services`, `/pricing` and `/contact` returned 404. The original prompt requested sections, while the judge required separate routes. Suite 1.1 supplies the route and interaction contract to the generator. Keep old and new cohorts separate.
+
+| Historical trial | Elapsed seconds | Model seconds | Model retries | Input tokens | Output tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stage 1 | 855 | 731 | 6 | 837,085 | 40,073 |
+| Stage 2 | 461 | 356 | 1 | 618,780 | 42,968 |
+| Stage 3 | 379 | 264 | 0 | 697,628 | 38,679 |
+| Tuned | 770 | 678 | 6 | 592,295 | 30,707 |
+
+Model time accounted for 82% of total elapsed time across these trials. None recorded unchanged single-file reads. Measure retries, turn count, output length and cache usage before attributing any improvement to repeated-read suppression. A short scaffold startup does not establish time to a working application.
+
+- [x] Keep the latest matching read result, preserve tool IDs and retain a complete final tool group across context compaction. Combine outstanding build and design prompts. Keep scaffold events separate from preview timing.
+- [x] Match benchmark metrics by run and owner. Require explicit review evidence for each interaction, route and viewport. Reject missing build attempts and report missing cases.
+- [x] Run 32 local Temporal workflows with four activity slots and simulated 150 ms activities. All 32 completed. Peak concurrency was four, median elapsed time was 1,061 ms and p95 was 1,711 ms. This measures local orchestration only.
+- [ ] Gather fresh independent evaluations for marketing, notes, authentication, realtime chat with uploads, existing-project edits, screenshot reconstruction and runtime repair. Only the marketing scenario had stored tagged trials. Local model connectivity timed out during this review.
+- [ ] Supply disposable cloud resources for the full-stack scenarios, seed the edit and repair projects and attach a reference image for reconstruction. Capture browser evidence before fixture cleanup. Compare matched scenarios and models under concurrent sandbox load.
+
 Start date 2026-12-14. Baseline b30d24c. This tracks the existing-feature review and the work needed before rollout. A checked item means locally implemented and tested. Live acceptance and rollout are separate.
 
 ## Release procedure for each phase

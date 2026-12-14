@@ -2771,6 +2771,16 @@ export async function recordAgentRunMetric(input: {
   return mapAgentRunMetric(row);
 }
 
+export async function getAgentRunMetric(id: string, userId: string): Promise<AgentRunMetric | null> {
+  if (!db) {
+    const found = memory.agentRunMetrics?.find(row => row.id === id && row.userId === userId);
+    return found ? structuredClone(found) : null;
+  }
+  const [row] = await db.select().from(agentRunMetrics)
+    .where(and(eq(agentRunMetrics.id, id), eq(agentRunMetrics.userId, userId))).limit(1);
+  return row ? mapAgentRunMetric(row) : null;
+}
+
 export async function listRecentAgentRunMetrics(limit = 100): Promise<AgentRunMetric[]> {
   const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit)));
   if (!db) {

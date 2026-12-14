@@ -158,6 +158,20 @@ export function compactAgentMessages(
   const systemMessage = messages[0]?.role === "system" ? messages[0] : null;
   const recentStart = Math.max(systemMessage ? 1 : 0, messages.length - keepRecentMessages);
   let recent = messages.slice(recentStart);
+  // A large final tool batch can fill the entire window. Keep its caller and
+  // results together so the next turn can use the work it just requested.
+  if (recent.length && recent.every(isToolMessage)) {
+    let callerIndex = recentStart - 1;
+    while (callerIndex >= 0 && isToolMessage(messages[callerIndex])) callerIndex--;
+    const caller = messages[callerIndex];
+    if (caller?.role === "assistant" && caller.tool_calls?.length) {
+      const results = messages.slice(callerIndex + 1);
+      if (results.length === caller.tool_calls.length && caller.tool_calls.every((call, i) => {
+        const result = results[i];
+        return result.role === "tool" && result.tool_call_id === call.id;
+      })) recent = messages.slice(callerIndex);
+    }
+  }
 
   // Trim leading orphaned tool messages whose triggering assistant message was dropped.
   while (recent.length > 0 && isToolMessage(recent[0])) {

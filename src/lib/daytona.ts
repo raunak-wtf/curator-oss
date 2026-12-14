@@ -70,13 +70,13 @@ function getClient() {
 }
 
 /** Private, disposable integration fixture. Never attach a customer project or its secrets. */
-export async function withReleaseFixture(run: (sandbox: Sandbox) => Promise<void>) {
+export async function withReleaseFixture(run: (sandbox: Sandbox) => Promise<void>, starter = false) {
   const sandbox = await getClient().create({
     name: "curator-test-" + crypto.randomUUID().slice(0, 12),
-    image: "node:22-bookworm", language: CodeLanguage.TYPESCRIPT, public: false,
+    image: starter ? createStarterImage() : "node:22-bookworm", language: CodeLanguage.TYPESCRIPT, public: false,
     autoStopInterval: 5, autoDeleteInterval: 10,
     labels: { purpose: "release-smoke" },
-  }, { timeout: 180 });
+  }, { timeout: starter ? 600 : 180 });
   try {
     await run(sandbox);
   } finally {
@@ -140,6 +140,16 @@ export async function getProjectRoot(sandbox: Sandbox) {
 // while process commands use normal absolute paths inside the sandbox.
 export function getProjectFsRoot() {
   return "app";
+}
+
+/** Only reuse a build while its Next artifact and workspace file metadata still match. */
+export async function nextBuildRevision(sandbox: Sandbox, root: string) {
+  const result = await sandbox.process.executeCommand(
+    "bash -o pipefail -c " + shellQuote(
+      "test -s .next/BUILD_ID && { cat .next/BUILD_ID && find . -type d \\( -name .git -o -name node_modules -o -name .next \\) -prune -o -type f ! -name '.cognix-*' -printf '%p:%s:%T@:%C@\\0'; } | sort -z | sha256sum",
+    ), root, undefined, 10,
+  ).catch(() => null);
+  return result?.exitCode === 0 ? result.result.match(/^[a-f0-9]{64}\b/)?.[0] ?? null : null;
 }
 
 function shellQuote(value: string) {

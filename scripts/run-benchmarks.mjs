@@ -129,6 +129,10 @@ const METRIC_SPECS = [
   { key: "totalDurationMs", label: "totalDurationMs", kind: "ms" },
   { key: "turns", label: "turns", kind: "int" },
   { key: "inputTokens", label: "inputTokens", kind: "int" },
+  { key: "outputTokens", label: "outputTokens", kind: "int" },
+  { key: "cachedInputTokens", label: "cachedInputTokens", kind: "int" },
+  { key: "modelRetries", label: "modelRetries", kind: "int" },
+  { key: "unchangedFileRereads", label: "unchangedFileRereads", kind: "int" },
   { key: "productionBuilds", label: "productionBuilds", kind: "int" },
 ];
 
@@ -182,10 +186,11 @@ function normalizeRun(raw) {
   const commands = perf?.commands && typeof perf.commands === "object" ? perf.commands : null;
 
   const turnMetrics = Array.isArray(model?.turnMetrics) ? model.turnMetrics : [];
-  const summedPromptTokens =
-    turnMetrics.length > 0
-      ? turnMetrics.reduce((sum, turn) => sum + (finiteNumber(turn?.promptTokens) ?? 0), 0)
-      : null;
+  const sumTurns = key => {
+    if (!turnMetrics.length || (model?.turns != null && model.turns !== turnMetrics.length)) return null;
+    const values = turnMetrics.map(turn => finiteNumber(turn?.[key]));
+    return values.includes(null) ? null : values.reduce((sum, n) => sum + n, 0);
+  };
 
   const timeToFirstPreviewMs =
     finiteNumber(raw.timeToFirstPreviewMs) ?? finiteNumber(perf?.timeToFirstPreviewMs);
@@ -198,7 +203,8 @@ function normalizeRun(raw) {
     finiteNumber(raw.inputTokens) ??
     finiteNumber(raw.promptTokens) ??
     finiteNumber(raw.prompt_tokens) ??
-    summedPromptTokens;
+    sumTurns("promptTokens");
+  const attempts = finiteNumber(model?.attempts);
   const productionBuilds =
     finiteNumber(raw.productionBuilds) ?? finiteNumber(commands?.productionBuilds);
 
@@ -219,6 +225,10 @@ function normalizeRun(raw) {
     totalDurationMs,
     turns,
     inputTokens,
+    outputTokens: finiteNumber(raw.outputTokens) ?? finiteNumber(raw.completion_tokens) ?? sumTurns("completionTokens"),
+    cachedInputTokens: finiteNumber(raw.cachedInputTokens) ?? sumTurns("cachedPromptTokens"),
+    modelRetries: attempts !== null && turns !== null && attempts >= turns ? attempts - turns : null,
+    unchangedFileRereads: finiteNumber(perf?.tools?.unchangedFileRereads),
     productionBuilds,
     passed,
     status: typeof raw.status === "string" ? raw.status : "unknown",

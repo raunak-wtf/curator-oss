@@ -3,7 +3,7 @@ import type { AgentRunPerformance } from "./types";
 
 vi.mock("./db", () => ({ db: null, isDatabaseConfigured: false }));
 
-const { getAdminPerformanceData, listRecentAgentRunMetrics, recordAgentRunMetric } = await import("./store");
+const { getAgentRunMetric, getAdminPerformanceData, listRecentAgentRunMetrics, recordAgentRunMetric } = await import("./store");
 
 const performance: AgentRunPerformance = {
   schemaVersion: 1,
@@ -40,6 +40,9 @@ describe("agent run metrics store", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ id: base.id, status: "completed", totalDurationMs: 2_500 });
     expect(JSON.stringify(rows[0])).not.toContain("prompt");
+    expect(await getAgentRunMetric(base.id, "user-1")).toEqual(rows[0]);
+    expect(await getAgentRunMetric(base.id, "other")).toBeNull();
+    expect(await getAgentRunMetric("missing", "user-1")).toBeNull();
   });
 
   it("calculates admin percentiles without returning user identity data", async () => {

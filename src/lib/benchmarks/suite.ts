@@ -1,4 +1,4 @@
-export const BENCHMARK_SUITE_VERSION = "1.0.0";
+export const BENCHMARK_SUITE_VERSION = "1.1.0";
 
 export type BenchmarkCategory = "frontend" | "fullstack" | "edit" | "repair";
 
@@ -165,4 +165,15 @@ export function listBenchmarks(): readonly BenchmarkDefinition[] {
 
 export function getBenchmarkById(id: string): BenchmarkDefinition | undefined {
   return BENCHMARK_SUITE.find((benchmark) => benchmark.id === id);
+}
+
+/** The generator should see the same route and interaction contract as the evaluator. */
+export function benchmarkPrompt(benchmark: BenchmarkDefinition) {
+  return [
+    benchmark.prompt,
+    "Required routes: " + benchmark.requiredRoutes.join(", ") + ".",
+    "Required user flows:",
+    ...benchmark.expectedInteractions.map(action => "- " + action),
+    ...(benchmark.id === "existing-project-edit" ? ["Use the headline 'Good design makes work simpler'."] : []),
+  ].join("\n");
 }

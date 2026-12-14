@@ -1,0 +1,393 @@
+{
+  "schemaVersion": 2,
+  "label": "production-model",
+  "model": "olympus/apex",
+  "recentRuns": [
+    {
+      "id": "d31e3284-5b8b-489a-b6da-9537c6c6e644",
+      "suiteVersion": "1.1.0",
+      "label": "production-model",
+      "benchmarkId": "marketing-site",
+      "mode": "build",
+      "status": "checkpoint",
+      "passed": false,
+      "failures": [
+        "Run status checkpoint"
+      ],
+      "missing": [
+        "Matching review with build, runtime, browser, interaction and cloud evidence"
+      ],
+      "routeJudgeOk": true,
+      "errorCategory": null,
+      "startedAt": "2026-12-14T09:34:01.491Z",
+      "completedAt": "2026-12-14T09:38:38.051Z",
+      "totalDurationMs": 276560,
+      "timeToFirstPreviewMs": 276170,
+      "firstPreviewEventMs": 7883,
+      "turns": 7,
+      "inputTokens": 95402,
+      "productionBuilds": 1,
+      "routeProbes": [
+        {
+          "route": "/",
+          "status": 200,
+          "bodyLength": 28878,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/services",
+          "status": 200,
+          "bodyLength": 31727,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/pricing",
+          "status": 200,
+          "bodyLength": 36627,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/contact",
+          "status": 200,
+          "bodyLength": 17404,
+          "hasNextErrorOverlay": false
+        }
+      ],
+      "modelMs": 253800,
+      "attempts": 10,
+      "outputTokens": 8333,
+      "tools": 19,
+      "modelRetries": 3,
+      "performance": {
+        "model": {
+          "attempts": 10,
+          "turns": 7
+        },
+        "stages": {
+          "model": 253800
+        }
+      }
+    },
+    {
+      "id": "f52e85d8-0d9c-4bc2-a55d-8a32f024f082",
+      "suiteVersion": "1.1.0",
+      "label": "production-model",
+      "benchmarkId": "runtime-error-repair",
+      "mode": "build",
+      "status": "checkpoint",
+      "passed": false,
+      "failures": [
+        "Run status checkpoint"
+      ],
+      "missing": [
+        "Matching review with build, runtime, browser, interaction and cloud evidence"
+      ],
+      "routeJudgeOk": true,
+      "errorCategory": null,
+      "startedAt": "2026-12-14T09:38:49.185Z",
+      "completedAt": "2026-12-14T09:43:28.522Z",
+      "totalDurationMs": 279337,
+      "timeToFirstPreviewMs": 100825,
+      "firstPreviewEventMs": 109284,
+      "turns": 18,
+      "inputTokens": 287831,
+      "productionBuilds": 2,
+      "routeProbes": [
+        {
+          "route": "/",
+          "status": 200,
+          "bodyLength": 10651,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/items",
+          "status": 200,
+          "bodyLength": 11906,
+          "hasNextErrorOverlay": false
+        }
+      ],
+      "modelMs": 248614,
+      "attempts": 18,
+      "outputTokens": 1158,
+      "tools": 25,
+      "modelRetries": 0,
+      "performance": {
+        "model": {
+          "attempts": 18,
+          "turns": 18
+        },
+        "stages": {
+          "model": 248614
+        }
+      }
+    },
+    {
+      "id": "9f9ca9a4-5ea5-4c6c-8b3a-e431c36a8b4a",
+      "suiteVersion": "1.1.0",
+      "label": "production-model",
+      "benchmarkId": "existing-project-edit",
+      "mode": "build",
+      "status": "checkpoint",
+      "passed": false,
+      "failures": [
+        "Run status checkpoint"
+      ],
+      "missing": [
+        "Matching review with build, runtime, browser, interaction and cloud evidence"
+      ],
+      "routeJudgeOk": true,
+      "errorCategory": null,
+      "startedAt": "2026-12-14T09:38:48.942Z",
+      "completedAt": "2026-12-14T09:43:31.352Z",
+      "totalDurationMs": 282410,
+      "timeToFirstPreviewMs": 122566,
+      "firstPreviewEventMs": 130778,
+      "turns": 19,
+      "inputTokens": 262471,
+      "productionBuilds": 2,
+      "routeProbes": [
+        {
+          "route": "/",
+          "status": 200,
+          "bodyLength": 7203,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/pricing",
+          "status": 200,
+          "bodyLength": 7090,
+          "hasNextErrorOverlay": false
+        }
+      ],
+      "modelMs": 252744,
+      "attempts": 19,
+      "outputTokens": 1265,
+      "tools": 30,
+      "modelRetries": 0,
+      "performance": {
+        "model": {
+          "attempts": 19,
+          "turns": 19
+        },
+        "stages": {
+          "model": 252744
+        }
+      }
+    },
+    {
+      "id": "ba31de0c-1f31-4992-92ba-9b029b9055d4",
+      "suiteVersion": "1.1.0",
+      "label": "production-model",
+      "benchmarkId": "screenshot-reconstruction",
+      "mode": "build",
+      "status": "checkpoint",
+      "passed": false,
+      "failures": [
+        "Run status checkpoint"
+      ],
+      "missing": [
+        "Matching review with build, runtime, browser, interaction and cloud evidence"
+      ],
+      "routeJudgeOk": true,
+      "errorCategory": null,
+      "startedAt": "2026-12-14T09:43:30.582Z",
+      "completedAt": "2026-12-14T09:48:04.897Z",
+      "totalDurationMs": 274315,
+      "timeToFirstPreviewMs": 195342,
+      "firstPreviewEventMs": 8042,
+      "turns": 11,
+      "inputTokens": 198640,
+      "productionBuilds": 1,
+      "routeProbes": [
+        {
+          "route": "/",
+          "status": 200,
+          "bodyLength": 13317,
+          "hasNextErrorOverlay": false
+        }
+      ],
+      "modelMs": 249881,
+      "attempts": 12,
+      "outputTokens": 2048,
+      "tools": 25,
+      "modelRetries": 1,
+      "performance": {
+        "model": {
+          "attempts": 12,
+          "turns": 11
+        },
+        "stages": {
+          "model": 249881
+        }
+      }
+    },
+    {
+      "id": "ec43296a-cae2-43ec-a5dc-ddee87509dfa",
+      "suiteVersion": "1.1.0",
+      "label": "production-model",
+      "benchmarkId": "crud-notes",
+      "mode": "build",
+      "status": "completed",
+      "passed": false,
+      "failures": [
+        "route / failed (status 307, body 6560)"
+      ],
+      "missing": [
+        "Matching review with build, runtime, browser, interaction and cloud evidence"
+      ],
+      "routeJudgeOk": false,
+      "errorCategory": null,
+      "startedAt": "2026-12-14T09:48:07.990Z",
+      "completedAt": "2026-12-14T09:53:09.271Z",
+      "totalDurationMs": 301281,
+      "timeToFirstPreviewMs": 271943,
+      "firstPreviewEventMs": 14936,
+      "turns": 14,
+      "inputTokens": 255426,
+      "productionBuilds": 1,
+      "routeProbes": [
+        {
+          "route": "/",
+          "status": 307,
+          "bodyLength": 6560,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/notes",
+          "status": 200,
+          "bodyLength": 10151,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/notes/new",
+          "status": 200,
+          "bodyLength": 10261,
+          "hasNextErrorOverlay": false
+        }
+      ],
+      "modelMs": 249893,
+      "attempts": 15,
+      "outputTokens": 4949,
+      "tools": 24,
+      "modelRetries": 1,
+      "performance": {
+        "model": {
+          "attempts": 15,
+          "turns": 14
+        },
+        "stages": {
+          "model": 249893
+        }
+      }
+    },
+    {
+      "id": "b4367721-2c2e-4493-ac6d-2f8e45e8beb3",
+      "suiteVersion": "1.1.0",
+      "label": "production-model",
+      "benchmarkId": "auth-dashboard",
+      "mode": "build",
+      "status": "checkpoint",
+      "passed": false,
+      "failures": [
+        "Run status checkpoint"
+      ],
+      "missing": [
+        "Matching review with build, runtime, browser, interaction and cloud evidence"
+      ],
+      "routeJudgeOk": true,
+      "errorCategory": null,
+      "startedAt": "2026-12-14T09:48:07.988Z",
+      "completedAt": "2026-12-14T09:53:15.526Z",
+      "totalDurationMs": 307538,
+      "timeToFirstPreviewMs": 307130,
+      "firstPreviewEventMs": 15128,
+      "turns": 7,
+      "inputTokens": 148951,
+      "productionBuilds": 1,
+      "routeProbes": [
+        {
+          "route": "/",
+          "status": 200,
+          "bodyLength": 6300,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/sign-in",
+          "status": 200,
+          "bodyLength": 9207,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/dashboard",
+          "status": 200,
+          "bodyLength": 7042,
+          "hasNextErrorOverlay": false
+        }
+      ],
+      "modelMs": 244711,
+      "attempts": 10,
+      "outputTokens": 5539,
+      "tools": 27,
+      "modelRetries": 3,
+      "performance": {
+        "model": {
+          "attempts": 10,
+          "turns": 7
+        },
+        "stages": {
+          "model": 244711
+        }
+      }
+    },
+    {
+      "id": "ad0ae4b7-2438-4fb6-af71-5fdd84316de4",
+      "suiteVersion": "1.1.0",
+      "label": "production-model",
+      "benchmarkId": "realtime-chat-storage",
+      "mode": "build",
+      "status": "error",
+      "passed": false,
+      "failures": [
+        "route / was not probed",
+        "route /sign-in was not probed",
+        "route /chat was not probed",
+        "Run status error",
+        "No production build recorded"
+      ],
+      "missing": [
+        "Matching review with build, runtime, browser, interaction and cloud evidence"
+      ],
+      "routeJudgeOk": false,
+      "errorCategory": "model_timeout",
+      "startedAt": "2026-12-14T09:53:16.280Z",
+      "completedAt": "2026-12-14T09:58:21.289Z",
+      "totalDurationMs": 305009,
+      "timeToFirstPreviewMs": null,
+      "firstPreviewEventMs": 14333,
+      "turns": 7,
+      "inputTokens": 157036,
+      "productionBuilds": 0,
+      "routeProbes": [],
+      "modelMs": 234909,
+      "attempts": 12,
+      "outputTokens": 3795,
+      "tools": 18,
+      "modelRetries": 5,
+      "performance": {
+        "model": {
+          "attempts": 12,
+          "turns": 7
+        },
+        "stages": {
+          "model": 234909
+        }
+      }
+    }
+  ],
+  "notes": [
+    "One live run per scenario, using the production worker model and endpoint with the local benchmark changes. Up to two runs at once.",
+    "Private disposable sandboxes and isolated project state. The edit and repair scenarios began from seeded Next.js projects. The screenshot input was a generated journal page reference. Cloud resources were preprovisioned only for the three cloud scenarios.",
+    "First preview event can be the blank scaffold. Preview timing is measured from the start of the agent run and excludes fixture preparation. Model retries are inferred from excess attempts over recorded turns, including failed attempts.",
+    "HTTP probes did not follow redirects. No separate browser interaction or visual review was conducted."
+  ]
+}

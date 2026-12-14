@@ -218,6 +218,7 @@ export type StreamTurnOptions = {
   onAttempt?: (attempt: number) => void | Promise<void>;
   maxAttempts?: number;
   firstChunkTimeoutMs?: number;
+  minimumRetryWindowMs?: number;
   chunkStallTimeoutMs?: number;
   turnTimeoutMs?: number;
   baseBackoffMs?: readonly number[];
@@ -394,7 +395,7 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
       const jitter = Math.floor(Math.random() * 350);
       const delayMs = explicitWait ?? baseWait + jitter;
 
-      if (Date.now() + delayMs >= limit) throw error;
+      if (Date.now() + delayMs + (options.minimumRetryWindowMs ?? 0) >= limit) throw error;
       const statusCode =
         error && typeof error === "object" && "status" in error && typeof error.status === "number"
           ? error.status

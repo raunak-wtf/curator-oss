@@ -10,6 +10,7 @@ export type TurnCheckpoint = {
   nextTurn: number;
   pendingCalls?: AccumulatedToolCall[];
   elapsedMs: number;
+  progressMs?: number;
   maxAgentTurns: number;
   messages: ChatCompletionMessageParam[];
   changedPaths: string[];

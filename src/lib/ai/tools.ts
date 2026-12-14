@@ -484,6 +484,7 @@ export function applyExactEdit(content: string, oldText: string, newText: string
 
 export type ToolExecution = {
   browserVerified?: boolean;
+  browserState?: "clean" | "issues" | "unavailable";
   output: string;
   summary: string;
   changedPaths?: string[];
@@ -1123,15 +1124,16 @@ export async function executeAgentTool(
         undefined,
         15,
       );
-      if (response.exitCode === 0
-        && /^HTTP\/\S+ 2\d\d/.test(response.result)
-        && /^content-type:\s*text\/html/im.test(response.result.split(/\r?\n\r?\n/)[0])) {
+      const status = Number(response.result.match(/^HTTP\/\S+ (\d{3})/)?.[1] ?? 0);
+      const html = /^content-type:\s*text\/html/im.test(response.result.split(/\r?\n\r?\n/)[0]);
+      if (response.exitCode === 0 && status >= 200 && status < 400 && (html || status >= 300)) {
         htmlRoute ??= route;
       }
       results.push({
         route,
         exitCode: response.exitCode,
-        response: response.result.slice(0, 20_000),
+        status,
+        response: response.result.slice(0, html && status === 200 ? 1800 : 4000),
       });
     }
     const probe = htmlRoute ? await sandbox.process.executeCommand(
@@ -1139,13 +1141,16 @@ export async function executeAgentTool(
       root, undefined, 32,
     ).catch(() => null) : null;
     const report = probe?.exitCode === 0 ? parseBrowserProbe(probe.result) : null;
+    const failed = results.some(r => r.exitCode !== 0 || r.status < 200 || r.status >= 400);
+    const browserState = failed || (report && !report.clean) ? "issues" : report ? "clean" : "unavailable";
     return {
-      browserVerified: report?.clean === true,
+      browserVerified: browserState === "clean",
+      browserState,
       output: JSON.stringify({
         browser: report ? { route: htmlRoute, ...report } : "HTTP only. Browser unavailable or navigation failed. Disclose unverified rendering.",
         results,
       }),
-      summary: report ? (report.clean ? "Browser checks passed at three widths" : "Browser checks found preview issues") : "Checked preview via HTTP only",
+      summary: browserState === "issues" ? "Preview checks found issues" : report ? "Browser checks passed at three widths" : "Checked preview via HTTP only",
     };
   }
 

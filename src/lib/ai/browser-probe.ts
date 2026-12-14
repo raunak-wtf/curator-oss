@@ -3,22 +3,34 @@ import { z } from "zod";
 // Run inside the generated app's sandbox. Never install dependencies or launch a host browser.
 export const browserProbe = `
 (async () => {
-  const { chromium } = require("playwright");
+  const baked = "/opt/curator-browser/node_modules/playwright";
+  const bundled = require("node:fs").existsSync(baked);
+  if (bundled) process.env.PLAYWRIGHT_BROWSERS_PATH = "0";
+  const { chromium } = require(bundled ? baked : "playwright");
   const url = process.argv[1];
   const browser = await chromium.launch({ timeout: 5000 });
   try {
     const page = await browser.newPage();
+    await page.route("**/*", route => {
+      const request = route.request();
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame() &&
+          new URL(request.url()).origin !== new URL(url).origin) return route.abort();
+      return route.continue();
+    });
     let errors = 0, failedRequests = 0;
     page.on("pageerror", () => errors++);
     page.on("console", msg => { if (msg.type() === "error") errors++; });
-    page.on("requestfailed", () => failedRequests++);
+    page.on("requestfailed", request => {
+      if (request.failure()?.errorText !== "net::ERR_ABORTED") failedRequests++;
+    });
     page.on("response", res => { if (res.status() >= 400) failedRequests++; });
     const layouts = [];
     for (const width of [390, 768, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       const response = await page.goto(url, { timeout: 6000, waitUntil: "load" });
       if (!response?.ok() || new URL(page.url()).origin !== new URL(url).origin) throw Error();
-      await page.waitForTimeout(300);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await page.waitForTimeout(350);
       layouts.push(await page.evaluate(() => ({
         width: innerWidth,
         overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),

@@ -552,6 +552,19 @@ To contribute generation evidence, run `node scripts/run-benchmarks.mjs --list`,
 
 ## Contributing
 
+### Review all seven generation scenarios
+
+Use the strict review command to check coverage across the suite. Pass one or more tagged live benchmark exports. The following example replays the saved canaries and intentionally returns a failing exit code because the set is incomplete.
+
+```sh
+node --import tsx benchmarks/review-suite.ts benchmarks/results/canary-stage1-metrics.json benchmarks/results/canary-stage2-metrics.json benchmarks/results/canary-stage3-metrics.json benchmarks/results/canary-tuned-metrics.json
+node --import tsx scripts/test-worker-recovery.mjs --load
+```
+
+For fresh reviews, add `--reviews reviews.json` to the first command. Key the JSON object by run ID. Each value must match the [evidence schema](src/lib/benchmarks/evidence.ts). Use the exact interaction names from the [suite](src/lib/benchmarks/suite.ts). Record each route at 390, 768 and 1440 pixels. A reviewer should check the actual application independently before submitting evidence. The command checks the records and does not authenticate reviewer identity.
+
+The local Temporal load test uses the agent workflow with simulated activities and requires the Temporal CLI. It makes no model calls and provisions no customer infrastructure.
+
 Issues and pull requests are welcome. For a bug report, include reproduction steps, expected behavior, relevant versions, and redacted logs. For a feature proposal, describe the user workflow it improves.
 
 1. Fork the repository and create a branch for your change.

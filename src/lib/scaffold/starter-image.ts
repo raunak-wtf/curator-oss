@@ -19,6 +19,8 @@ export function createStarterImage() {
     'fs.writeFileSync(file.path, file.content); }',
   ].join(" ");
   return Image.base("node:22-bookworm").runCommands(
+    // Shared across scaffold versions. Keep the browser out of application dependencies.
+    "npm install --prefix /opt/curator-browser --no-audit --no-fund playwright@1.66.0 && PLAYWRIGHT_BROWSERS_PATH=0 /opt/curator-browser/node_modules/.bin/playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*",
     `mkdir -p ${directory} && cd ${directory} && printf %s '${payload}' | base64 -d | gzip -dc | node -e '${unpack}'`,
     `cd ${directory} && npm ci --include=dev --no-audit --no-fund && npm cache clean --force`,
   );

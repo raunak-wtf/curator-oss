@@ -58,7 +58,49 @@ async function worker(address, taskQueue, dir) {
   await instance.run();
 }
 
-async function test(interruptWrite) {
+async function concurrentRuns(client, address, taskQueue) {
+  const connection = await NativeConnection.connect({ address });
+  const completed = new Set();
+  const durations = [];
+  const ids = Array.from({length: 32}, () => randomUUID());
+  let active = 0, peak = 0;
+  try {
+    const instance = await Worker.create({
+      connection, taskQueue, maxConcurrentActivityTaskExecutions: 4,
+      workflowsPath: fileURLToPath(new URL("../src/lib/temporal/workflows.ts", import.meta.url)),
+      activities: {
+        async executeAgentRunActivity({runId}) {
+          active++;
+          peak = Math.max(peak, active);
+          try {
+            await delay(150);
+            assert.ok(!completed.has(runId));
+            completed.add(runId);
+          } finally {
+            active--;
+          }
+        },
+      },
+    });
+    await instance.runUntil(Promise.all(ids.map(async runId => {
+      const start = performance.now();
+      await client.workflow.execute("agentRunWorkflow", {
+        workflowId: runId, taskQueue, args: [{runId}], workflowExecutionTimeout: "45 seconds",
+      });
+      durations.push(Math.round(performance.now() - start));
+    })));
+    assert.deepEqual(completed, new Set(ids));
+    assert.ok(peak > 1 && peak <= 4);
+    durations.sort((a,b) => a-b);
+    console.log("PASS: synthetic agent activities", JSON.stringify({
+      completed: completed.size, peak, p50Ms: durations[15], p95Ms: durations[30],
+    }));
+  } finally {
+    await connection.close();
+  }
+}
+
+async function test(interruptWrite, load = false) {
   const listener = createServer();
   await new Promise(resolve => listener.listen(0, "127.0.0.1", resolve));
   const port = listener.address().port;
@@ -93,6 +135,7 @@ async function test(interruptWrite) {
     }
     assert.ok(connection, "Local Temporal did not start");
     const client = new Client({ connection });
+    if (load) return await concurrentRuns(client, address, taskQueue);
     const handle = await client.workflow.start("recoverySmoke", {
       taskQueue, workflowId: taskQueue, workflowExecutionTimeout: "60 seconds",
     });
@@ -118,7 +161,8 @@ async function test(interruptWrite) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-if (process.argv[2]) await worker(...process.argv.slice(2));
+if (process.argv[2] === "--load") await test(false, true);
+else if (process.argv[2]) await worker(...process.argv.slice(2));
 else {
   await test(false);
   await test(true);

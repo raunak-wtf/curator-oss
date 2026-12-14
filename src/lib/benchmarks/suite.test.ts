@@ -82,7 +82,7 @@ function passingObservation(benchmark: BenchmarkDefinition) {
 
 describe("benchmark suite", () => {
   it("exposes a suite version", () => {
-    expect(BENCHMARK_SUITE_VERSION).toBe("1.0.0");
+    expect(BENCHMARK_SUITE_VERSION).toBe("1.1.0");
   });
 
   it("contains exactly the 7 Phase 0 benchmarks in order", () => {
@@ -511,7 +511,7 @@ describe("scripts/run-benchmarks.mjs CLI", () => {
                 stages: { sandbox: { durationMs: 12_000 }, model: { durationMs: 420_000 } },
                 model: {
                   turns: 40,
-                  turnMetrics: [{ promptTokens: 1_200_000 }, { promptTokens: 800_000 }],
+                  turnMetrics: Array.from({ length: 40 }, () => ({ promptTokens: 50_000 })),
                 },
                 commands: { productionBuilds: 3 },
               },
@@ -535,7 +535,10 @@ describe("scripts/run-benchmarks.mjs CLI", () => {
                 stages: { sandbox: { durationMs: 10_000 }, scaffold: { durationMs: 30_000 }, model: { durationMs: 90_000 } },
                 model: {
                   turns: 10,
-                  turnMetrics: [{ promptTokens: 200_000 }, { promptTokens: 150_000 }],
+                  attempts: 12,
+                  turnMetrics: Array.from({ length: 10 }, () => ({
+                    promptTokens: 35_000, completionTokens: 1_200, cachedPromptTokens: 8_000,
+                  })),
                 },
                 commands: { productionBuilds: 1 },
               },
@@ -556,6 +559,9 @@ describe("scripts/run-benchmarks.mjs CLI", () => {
       expect(output).toContain("turns: p50 10 / p95 10");
       expect(output).not.toContain("turns: p50 10ms");
       expect(output).toContain("inputTokens: p50 350,000");
+      expect(output).toContain("outputTokens: p50 12,000");
+      expect(output).toContain("cachedInputTokens: p50 80,000");
+      expect(output).toContain("modelRetries: p50 2");
       expect(output).toContain("productionBuilds: p50 1 / p95 1");
       expect(output).toContain("SLA (marketing-site): PASS");
       expect(output).toContain("Baseline comparison: no regressions");

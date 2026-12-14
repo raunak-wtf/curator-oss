@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 2,
+  "model": "olympus/apex",
+  "notes": [
+    "Two marketing probes. The first received a provider HTTP 400. The second ran with the optional usage field compatibility fallback available. Neither is an independent quality pass."
+  ],
+  "recentRuns": [
+    {
+      "id": "55e23347-8f53-49f7-830f-c01d9b5c4c06",
+      "suiteVersion": "1.1.0",
+      "label": "production-model",
+      "benchmarkId": "marketing-site",
+      "mode": "build",
+      "status": "error",
+      "passed": false,
+      "failures": [
+        "route / was not probed",
+        "route /services was not probed",
+        "route /pricing was not probed",
+        "route /contact was not probed",
+        "Run status error",
+        "No production build recorded"
+      ],
+      "missing": [
+        "Matching review with build, runtime, browser, interaction and cloud evidence"
+      ],
+      "routeJudgeOk": false,
+      "errorCategory": "unknown",
+      "startedAt": "2026-12-14T10:06:06.257Z",
+      "completedAt": "2026-12-14T10:07:33.527Z",
+      "totalDurationMs": 87270,
+      "timeToFirstPreviewMs": null,
+      "firstPreviewEventMs": 36446,
+      "turns": 2,
+      "inputTokens": 25599,
+      "productionBuilds": 0,
+      "routeProbes": [],
+      "modelMs": 10950,
+      "attempts": 4,
+      "outputTokens": 104,
+      "tools": 5
+    },
+    {
+      "id": "9706cf4f-54b1-4830-a5cd-91f8375a5b64",
+      "suiteVersion": "1.1.0",
+      "label": "production-model",
+      "benchmarkId": "marketing-site",
+      "mode": "build",
+      "status": "checkpoint",
+      "passed": false,
+      "failures": [
+        "Run status checkpoint"
+      ],
+      "missing": [
+        "Matching review with build, runtime, browser, interaction and cloud evidence"
+      ],
+      "routeJudgeOk": true,
+      "errorCategory": null,
+      "startedAt": "2026-12-14T10:08:15.393Z",
+      "completedAt": "2026-12-14T10:14:59.385Z",
+      "totalDurationMs": 403992,
+      "timeToFirstPreviewMs": 403519,
+      "firstPreviewEventMs": 8527,
+      "turns": 9,
+      "inputTokens": 124241,
+      "productionBuilds": 1,
+      "routeProbes": [
+        {
+          "route": "/",
+          "status": 200,
+          "bodyLength": 54226,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/services",
+          "status": 200,
+          "bodyLength": 34341,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/pricing",
+          "status": 200,
+          "bodyLength": 28326,
+          "hasNextErrorOverlay": false
+        },
+        {
+          "route": "/contact",
+          "status": 200,
+          "bodyLength": 21805,
+          "hasNextErrorOverlay": false
+        }
+      ],
+      "modelMs": 378654,
+      "attempts": 12,
+      "outputTokens": 11823,
+      "tools": 25
+    }
+  ]
+}

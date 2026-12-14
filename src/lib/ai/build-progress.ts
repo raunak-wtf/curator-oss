@@ -1,0 +1,43 @@
+/** Bounded extensions are earned only by recent changes or successful builds. */
+export function buildDeadline(baseMs: number, progressMs: number, passed: boolean) {
+  if (progressMs <= 0) return baseMs;
+  const grace = passed ? 60_000 : 90_000;
+  return Math.min(baseMs + 120_000, Math.max(baseMs, progressMs + grace));
+}
+
+export function streamPolicy(model: string, remainingMs: number) {
+  const slowStart = model.toLowerCase() === "olympus/apex";
+  return {
+    firstChunkTimeoutMs: slowStart ? 70_000 : 35_000,
+    maxAttempts: remainingMs < 40_000 ? 1 : slowStart ? 2 : 3,
+    minimumRetryWindowMs: 15_000,
+  };
+}
+
+export function unsupportedStreamOptions(model: string, error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const status = "status" in error ? error.status : undefined;
+  if (status !== undefined && status !== 400 && status !== 422) return false;
+  if (/stream_options|include_usage|unknown field|extra_forbidden|unrecognized/i.test(error.message)) return true;
+  // The Apex gateway may return a generic unsupported-field message in Chinese.
+  return model === "olympus/apex" && status === 400 && /不支持的字段/.test(error.message);
+}
+
+// Never suppress compound shell commands, scripts with flags, or background requests.
+export function reusableBuild(command: string, background: boolean) {
+  return !background && /^(?:npm run|pnpm(?: run)?|yarn(?: run)?|bun run) build$/.test(command.trim())
+    ? command.trim() : null;
+}
+
+export function isInspection(name: string) {
+  return ["read_file", "read_files", "find_files", "list_files", "search_files",
+    "read_design_guide", "read_cloud_guide", "inspect_preview", "read_preview_console",
+    "list_processes", "get_process_logs", "get_preview_url"].includes(name);
+}
+
+export function inspectionAdvice(buildPassed: boolean, previewReady: boolean, verified: boolean) {
+  if (!buildPassed) return "Stop repeat inspections. Implement the missing change or run the production build. If blocked, explain the blocker.";
+  if (!previewReady) return "Build passed. Check get_preview_url now. Rebuild only if the source changes.";
+  if (!verified) return "Build and preview are ready. Check the changed routes with inspect_preview. Report any unavailable checks.";
+  return "Build, runtime and browser checks passed. Summarize completed work now unless a specific user requirement remains unmet.";
+}

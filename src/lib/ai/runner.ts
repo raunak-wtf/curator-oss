@@ -1,3 +1,5 @@
+import { approximateMessageChars, completionReminders, reduceRepeatedReads } from "./turn-context";
+import { buildDeadline, inspectionAdvice, isInspection, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
 import { sealTurn, type RecoveryPhase, type TurnCheckpoint } from "../temporal/run-checkpoint";
 import { checkSchemaTables, settleUsage } from "./run-safety";
 import path from "node:path";
@@ -12,6 +14,7 @@ import {
   getPreviewUrl,
   getProjectFsRoot,
   getProjectRoot,
+  nextBuildRevision,
   readSandboxRuntimeLogs,
   restartDevelopmentPreview,
   syncProjectEnv,
@@ -385,7 +388,7 @@ export async function runAgent(input: {
     );
     if (bootstrapped.applied) {
       if (bootstrapped.previewUrl) {
-        runPerformance.markFirstPreview();
+        // The blank scaffold is not the user-requested preview.
         await updateProject(project.id, project.ownerId, {
           previewUrl: bootstrapped.previewUrl,
         }).catch(() => undefined);
@@ -539,23 +542,6 @@ export async function runAgent(input: {
 
   const CLOUD_ACTION_TOOLS = new Set(["neon_database", "cloud_storage", "resend_email", "request_cognix_cloud"]);
 
-  function approximateMessageChars(list: ChatCompletionMessageParam[]): number {
-    let chars = 0;
-    for (const msg of list) {
-      if (typeof msg.content === "string") chars += msg.content.length;
-      else if (Array.isArray(msg.content)) {
-        for (const part of msg.content) {
-          if (part && typeof part === "object" && "text" in part && typeof part.text === "string") {
-            chars += part.text.length;
-          } else {
-            chars += 400;
-          }
-        }
-      }
-    }
-    return chars;
-  }
-
   let creditsSettled = false;
 
   async function chargeRunCredits(messageId: string | null, durationMs: number) {
@@ -654,6 +640,11 @@ export async function runAgent(input: {
 
   let previewReady = false;
   let productionBuildPassed = false;
+  let cachedBuild: string | null = null;
+  let revision: string | null = null;
+  let progressMs = resume?.progressMs ?? 0;
+  let inspectionTurns = 0;
+  const browser: { state: "unchecked" | "clean" | "issues" | "unavailable" } = { state: "unchecked" };
   let devServerFreshSinceLastBuild = false;
   let runtimeVerifiedClean = false;
   let completionNudges = 0;
@@ -661,6 +652,7 @@ export async function runAgent(input: {
   let designGuideRead = false;
   let frontendPreviewInspected = false;
   const boundedAgentEnabled = isBoundedAgentEnabled();
+  const timedBuild = boundedAgentEnabled && !security && !planMode;
   const contextCompactionEnabled = isContextCompactionEnabled();
   const oneBuildPolicyEnabled = isOneBuildPolicyEnabled();
   const inferredCloudCount = inferPromptCloudFeatures(prompt).length;
@@ -767,7 +759,7 @@ export async function runAgent(input: {
     if (changedPaths.size > 0 && !devServerFreshSinceLastBuild) {
       await runPerformance.withStage("preview", async () => {
         await emit({ type: "status", label: "Restarting preview server cleanly" });
-        await restartDevelopmentPreview(sandbox, project, projectRoot).catch(() => undefined);
+        await restartDevelopmentPreview(sandbox, project, projectRoot);
         runPerformance.recordPreviewRestart();
       });
       devServerFreshSinceLastBuild = true;
@@ -805,7 +797,7 @@ export async function runAgent(input: {
         const statusMatch = probeRes.result.match(/^STATUS=(\d{3})/m);
         const status = Number(statusMatch?.[1] ?? "000");
         const bodySnippet = probeRes.result.replace(/^STATUS=\d{3}\r?\n?/, "").trim().slice(0, 400);
-        if (status === 0 || status >= 500) {
+        if (status < 200 || status >= 400) {
           failedRoutes.push(
             `- \`GET ${route}\` returned HTTP ${status === 0 ? "000 (server unreachable / crashed)" : status}${bodySnippet ? `\n  Response: ${bodySnippet}` : ""}`,
           );
@@ -840,6 +832,31 @@ export async function runAgent(input: {
   }
 
   const loopGuard = createAgentLoopGuard();
+  async function checkBuiltPreview(): Promise<string | null> {
+    if (!runtimeVerifiedClean) {
+      const issue = await verifyFullStackRuntime().catch(() => "Preview failed to start. Inspect the server logs and repair the preview.");
+      if (issue) {
+        previewReady = false;
+        cachedBuild = null;
+        return issue;
+      }
+      runtimeVerifiedClean = true;
+    }
+    if (frontendBlueprint && browser.state === "unchecked") {
+      await emit({ type: "status", label: "Checking the rendered preview at three widths" });
+      const check = await runPerformance.withStage("probe", () =>
+        executeAgentTool(project, sandbox, "inspect_preview", { routes: ["/"] }, { cloudEnabled: cloudState.enabled }),
+      ).catch(() => null);
+      browser.state = check?.browserState ?? "unavailable";
+      frontendPreviewInspected = browser.state === "clean";
+      if (browser.state === "issues") {
+        return "Fix the preview issues and verify again. " + redactConsoleSecrets(
+          check?.output.slice(0, 2500) ?? "", Object.values(decryptedSecrets),
+        );
+      }
+    }
+    return null;
+  }
   const unresolvedErrors: string[] = [];
   if (resume) {
     // Keep the current system instructions. Restore only complete user/assistant/tool
@@ -866,7 +883,7 @@ export async function runAgent(input: {
   async function saveTurn(nextTurn: number, pendingCalls?: AccumulatedToolCall[]) {
     if (!input.checkpoint) return;
     const payload = sealTurn(runMetricId, {
-      sandboxId: sandbox.id, nextTurn, pendingCalls, elapsedMs: Date.now() - runStartedAt, maxAgentTurns,
+      sandboxId: sandbox.id, nextTurn, pendingCalls, elapsedMs: Date.now() - runStartedAt, maxAgentTurns, progressMs,
       messages: messages.slice(1), changedPaths: [...changedPaths], fileChanges: [...fileChanges.values()],
       usedTools, activitySequence, activity: runActivity.slice(-100),
       commands: terminal.commands, stats: terminal.stats,
@@ -885,7 +902,8 @@ export async function runAgent(input: {
     const pending = turn === resume?.nextTurn ? resume.pendingCalls : undefined;
     if (!pending) await saveTurn(turn);
     const elapsedBeforeTurnMs = Date.now() - runStartedAt;
-    if (boundedAgentEnabled && !security && !planMode && turn > 0 && elapsedBeforeTurnMs >= buildTimeBudget.hardStopMs) {
+    const stopMs = timedBuild ? buildDeadline(buildTimeBudget.hardStopMs, progressMs, productionBuildPassed) : buildTimeBudget.hardStopMs;
+    if (timedBuild && !pending && turn > 0 && elapsedBeforeTurnMs >= stopMs) {
       break;
     }
     const planTools = getPlanTools();
@@ -968,7 +986,7 @@ export async function runAgent(input: {
       }
 
       const turnsRemaining = maxAgentTurns - turn;
-      const msRemaining = Math.max(0, buildTimeBudget.hardStopMs - elapsedBeforeTurnMs);
+      const msRemaining = Math.max(0, stopMs - elapsedBeforeTurnMs);
       if (
         boundedAgentEnabled
         && !security
@@ -988,6 +1006,7 @@ export async function runAgent(input: {
         });
       }
 
+      if (!security) messages = reduceRepeatedReads(messages);
       const buildTools = [
         ...agentTools,
         ...interactiveTools,
@@ -1030,14 +1049,14 @@ export async function runAgent(input: {
         onDiagnostic: (metrics) => console.info("agent.model_stream", { projectId: project.id, turn, ...metrics }),
         turnTimeoutMs: bounded ? buildTimeBudget.maxTurnTimeoutMs : undefined,
         extendedTurnTimeoutMs: !planMode && !security ? 180_000 : undefined,
-        deadlineMs: bounded && !planMode ? runStartedAt + buildTimeBudget.hardStopMs + 15_000 : undefined,
+        ...(timedBuild ? streamPolicy(process.env.OPENAI_MODEL!, msRemaining) : {}),
+        deadlineMs: timedBuild ? runStartedAt + stopMs + 15_000 : undefined,
       });
       const turnResult = await runPerformance.withStage("model", async () => {
         try {
           return await runTurn();
         } catch (error) {
-          const errMsg = error instanceof Error ? error.message : "";
-          if (streamUsageOptionsSupported && /stream_options|include_usage|unknown field|extra_forbidden|unrecognized/i.test(errMsg)) {
+          if (streamUsageOptionsSupported && unsupportedStreamOptions(process.env.OPENAI_MODEL!, error)) {
             streamUsageOptionsSupported = false;
             return await runTurn();
           } else if (nativeFilePartsEnabled && turn === 0 && isNativeFileCompatibilityError(error)) {
@@ -1051,12 +1070,16 @@ export async function runAgent(input: {
             };
             await emit({ type: "status", label: "Opening attachments in compatibility mode" });
             return await runTurn();
+          } else if (timedBuild && changedPaths.size && error instanceof Error
+            && error.name === "ModelStreamTimeoutError" && Date.now() - runStartedAt >= stopMs) {
+            return null;
           } else {
             throw error;
           }
         }
       });
 
+      if (!turnResult) break;
       const { usage } = turnResult;
       content = turnResult.content;
       calls = turnResult.calls;
@@ -1092,13 +1115,30 @@ export async function runAgent(input: {
     }
 
     if (!calls.length) {
+      if (timedBuild && productionBuildPassed && changedPaths.size && (!runtimeVerifiedClean || browser.state === "unchecked")) {
+        const issue = await checkBuiltPreview();
+        if (issue && completionNudges < 3 && turn < maxAgentTurns - 1) {
+          completionNudges++;
+          messages.push({ role: "user", content: issue });
+          continue;
+        }
+      }
       if (!security && !planMode && turn < maxAgentTurns - 1) {
-        if ((!previewReady || !productionBuildPassed) && completionNudges < 2) {
-          completionNudges += 1;
+        const reviewDesign = frontendBlueprint?.depth === "deep"
+          && (!designGuideRead || !frontendPreviewInspected)
+          && !designVerificationNudgeSent
+          && !(boundedAgentEnabled && (Date.now() - runStartedAt) >= buildTimeBudget.softWrapUpMs);
+        const needsBuildCheck = (!previewReady || !productionBuildPassed) && completionNudges < 2;
+        if (needsBuildCheck || reviewDesign) {
+          if (needsBuildCheck) completionNudges += 1;
+          if (reviewDesign) designVerificationNudgeSent = true;
           messages.push({
             role: "user",
-            content:
-              "The task is not complete yet. Continue using tools: verify the files are in the project root, install dependencies, review generated migration SQL before applying approved migrations (`npx drizzle-kit migrate`), run the full production build (`npm run build`) and fix it until it exits successfully, then start the development server on 0.0.0.0:3000, confirm zero runtime errors with `read_preview_console`, and call `get_preview_url`.",
+            content: completionReminders({
+              buildPassed: !needsBuildCheck || productionBuildPassed,
+              previewReady: !needsBuildCheck || previewReady,
+              reviewDesign, guideRead: designGuideRead, inspected: frontendPreviewInspected,
+            }),
           });
           continue;
         }
@@ -1134,26 +1174,10 @@ export async function runAgent(input: {
           runtimeVerifiedClean = true;
         }
 
-        if (
-          frontendBlueprint?.depth === "deep"
-          && (!designGuideRead || !frontendPreviewInspected)
-          && !designVerificationNudgeSent
-          && !(boundedAgentEnabled && (Date.now() - runStartedAt) >= buildTimeBudget.softWrapUpMs)
-        ) {
-          designVerificationNudgeSent = true;
-          const missing = [
-            ...(!designGuideRead ? ["read the most relevant internal design guide"] : []),
-            ...(!frontendPreviewInspected ? ["inspect the rendered key routes with `inspect_preview` and disclose any unavailable browser checks"] : []),
-          ];
-          messages.push({
-            role: "user",
-            content: `[Design completion gate] This substantive frontend task still needs rendered design verification. ${missing.join(" and ")}. Critique hierarchy, spacing, typography, responsive composition, real states, overflow, and generic AI patterns; fix the highest-impact issues before finishing. Do not redesign outside the user's request.`,
-          });
-          continue;
-        }
       }
       finalContent = content.trim();
-      completedNaturally = true;
+      completedNaturally = !timedBuild || !changedPaths.size ||
+        (productionBuildPassed && runtimeVerifiedClean && browser.state !== "issues");
       break;
     }
 
@@ -1192,6 +1216,7 @@ export async function runAgent(input: {
       const toolInput = parseToolInput(call.function.arguments);
       const activityStartedAt = Date.now();
       const activityId = `${call.id}#${++activitySequence}`;
+      if (!isInspection(call.function.name) && call.function.name !== "run_command") cachedBuild = null;
       usedTools.push(call.function.name);
       await emit({ type: "tool_start", id: activityId, name: call.function.name, input: toolInput });
 
@@ -1412,9 +1437,24 @@ export async function runAgent(input: {
       }
 
       const commandInput = call.function.name === "run_command" && typeof toolInput === "object" && toolInput !== null
-        ? (toolInput as { command?: unknown; background?: unknown })
+        ? (toolInput as { command?: unknown; background?: unknown; directory?: unknown; cwd?: unknown })
         : null;
       const commandText = commandInput ? String(commandInput.command ?? "") : "";
+      const buildKey = timedBuild && oneBuildPolicyEnabled && commandInput && !commandInput.directory && !commandInput.cwd
+        ? reusableBuild(commandText, Boolean(commandInput.background)) : null;
+      if (buildKey && cachedBuild === buildKey && productionBuildPassed && !unresolvedErrors.length &&
+        revision && await nextBuildRevision(sandbox, projectRoot) === revision) {
+        const summary = "Build already passed for this revision. Verify the preview and finish.";
+        await emit({ type: "tool_result", id: activityId, name: call.function.name, summary });
+        return { role: "tool", tool_call_id: call.id, content: JSON.stringify({ exitCode: 0, reused: true, output: summary }) };
+      }
+      if (commandInput) {
+        cachedBuild = null;
+        if (!isPreviewStartCommand(commandText, commandInput.background === true)) {
+          productionBuildPassed = false;
+          devServerFreshSinceLastBuild = false;
+        }
+      }
       const toolStage =
         call.function.name === "run_command"
           ? isProductionBuildCommand(commandText)
@@ -1462,6 +1502,8 @@ export async function runAgent(input: {
             result.output = `${result.output}\n\n[Loop guard] ${previewCheck.warning}`;
           }
           frontendPreviewInspected = result.browserVerified === true;
+          if (result.browserState && routes.includes("/") && devServerFreshSinceLastBuild &&
+            (!("port" in toolInput) || toolInput.port === 3000)) browser.state = result.browserState;
         }
         if (["write_file", "edit_file", "batch_edit_files", "move_file", "delete_file"].includes(call.function.name)) {
           for (const touched of result.changedPaths ?? []) {
@@ -1469,7 +1511,10 @@ export async function runAgent(input: {
           }
           securityRepoFilesPromise = null;
           frontendPreviewInspected = false;
+          browser.state = "unchecked";
         } else if (call.function.name === "run_command") {
+          browser.state = "unchecked";
+          frontendPreviewInspected = false;
           loopGuard.invalidateAllFiles();
           securityRepoFilesPromise = null;
         }
@@ -1502,7 +1547,6 @@ export async function runAgent(input: {
           }
 
           if (isProductionBuildCommand(command)) {
-            const wasAlreadyPassing = productionBuildPassed;
             devServerFreshSinceLastBuild = false;
             try {
               const commandResult = JSON.parse(result.output) as { exitCode?: number };
@@ -1510,8 +1554,10 @@ export async function runAgent(input: {
             } catch {
               productionBuildPassed = false;
             }
-            if (oneBuildPolicyEnabled && wasAlreadyPassing && productionBuildPassed) {
-              result.output = `${result.output}\n\n[One-build policy] Build already passed with no file changes since the last build. Proceed directly to preview verification and completion.`;
+            if (productionBuildPassed) {
+              cachedBuild = buildKey;
+              revision = buildKey ? await nextBuildRevision(sandbox, projectRoot) : null;
+              progressMs = Date.now() - runStartedAt;
             }
             if (boundedAgentEnabled && !productionBuildPassed && fileChanges.size > 0) {
               const autofixCandidates = [...fileChanges.values()]
@@ -1576,6 +1622,7 @@ export async function runAgent(input: {
         }
         toolOutput = result.output;
         lastToolResultChars = Math.max(lastToolResultChars, toolOutput.length);
+        if (result.changedPaths?.length) progressMs = Date.now() - runStartedAt;
         result.changedPaths?.forEach((filePath) => changedPaths.add(filePath));
         result.fileChanges?.forEach((change) => {
           const existing = fileChanges.get(change.path);
@@ -1645,6 +1692,15 @@ export async function runAgent(input: {
     if (pendingRequest) {
       finalContent = content.trim();
       break;
+    }
+    if (timedBuild && changedPaths.size) {
+      inspectionTurns = calls.every(call => isInspection(call.function.name)) ? inspectionTurns + 1 : 0;
+      if (inspectionTurns === 2) {
+        const issue = productionBuildPassed ? await checkBuiltPreview() : null;
+        messages.push({ role: "user", content: issue ?? inspectionAdvice(
+          productionBuildPassed, previewReady, runtimeVerifiedClean && browser.state === "clean",
+        ) });
+      }
     }
   }
 
@@ -1734,9 +1790,9 @@ export async function runAgent(input: {
     finalContent = [
       "## Build checkpoint",
       "",
-      "Cognix used the available execution budget and saved every completed file change.",
+      "Curator saved the completed file changes. Verification is incomplete.",
       "",
-      "The live app has been verified below. You can continue refining it with another instruction without starting over.",
+      "Continue the build to finish the remaining work and checks.",
     ].join("\n");
   }
 
@@ -1834,6 +1890,16 @@ export async function runAgent(input: {
     }
   }
 
+  if (timedBuild && frontendBlueprint && changedPaths.size && productionBuildPassed && browser.state === "unchecked") {
+    const issue = await checkBuiltPreview();
+    if (issue) {
+      completedNaturally = false;
+      finalContent = "## Build checkpoint\n\nPreview checks found issues. Continue the build to repair and recheck the preview.";
+    }
+  }
+  if (timedBuild && frontendBlueprint && browser.state === "unavailable") {
+    finalContent += "\n\nBrowser checks were unavailable. Open the preview to check the layout and interactions.";
+  }
   const previewUrl = await getPreviewUrl({ ...project, sandboxId: sandbox.id }, 3000);
   if (!previewUrl) throw new Error("Could not create a live preview URL for port 3000.");
   await updateProject(project.id, project.ownerId, {

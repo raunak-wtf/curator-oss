@@ -1,8 +1,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runAgent } from "../src/lib/ai/runner";
-import { evaluateBenchmarkRun, type RouteProbe } from "../src/lib/benchmarks/judges";
-import { getBenchmarkById } from "../src/lib/benchmarks/suite";
+import { assessAttempt } from "../src/lib/benchmarks/evidence";
+import { type RouteProbe } from "../src/lib/benchmarks/judges";
+import { benchmarkPrompt, BENCHMARK_SUITE_VERSION, getBenchmarkById } from "../src/lib/benchmarks/suite";
 import { deleteNeonProject } from "../src/lib/cloud/neon";
 import { deleteProjectSandbox, getProjectRoot, getSandbox } from "../src/lib/daytona";
 import { getPerformanceArchitectureMetadata } from "../src/lib/feature-flags";
@@ -11,7 +12,7 @@ import {
   deleteProject,
   getProject,
   getProjectCloud,
-  listRecentAgentRunMetrics,
+  getAgentRunMetric,
 } from "../src/lib/store";
 import type { AgentEvent, Viewer } from "../src/lib/types";
 
@@ -48,12 +49,14 @@ async function main() {
   const arch = getPerformanceArchitectureMetadata();
   console.log(`[bench] starting label=${label} benchmark=${benchmark.id} flags=${JSON.stringify(arch.flags)}`);
 
-  const project = await createProject(viewer, benchmark.prompt, {
+  const prompt = benchmarkPrompt(benchmark);
+  const project = await createProject(viewer, prompt, {
     title: `[Benchmark ${label}] ${benchmark.title}`,
   });
 
+  const runId = crypto.randomUUID();
   const startedAt = Date.now();
-  let firstPreviewMs: number | null = null;
+  let firstPreviewEventMs: number | null = null;
   let statusCount = 0;
   let runError: string | null = null;
   const routeProbes: RouteProbe[] = [];
@@ -66,9 +69,9 @@ async function main() {
         console.log(`[bench +${elapsed}s] status: ${event.label}`);
       }
     } else if (event.type === "preview") {
-      if (firstPreviewMs === null) {
-        firstPreviewMs = Date.now() - startedAt;
-        console.log(`[bench +${elapsed}s] FIRST PREVIEW ready (ms=${firstPreviewMs})`);
+      if (firstPreviewEventMs === null) {
+        firstPreviewEventMs = Date.now() - startedAt;
+        console.log(`[bench +${elapsed}s] FIRST PREVIEW EVENT (possibly scaffold) (ms=${firstPreviewEventMs})`);
       } else {
         console.log(`[bench +${elapsed}s] preview updated`);
       }
@@ -81,8 +84,9 @@ async function main() {
 
   try {
     await runAgent({
+      durableRunId: runId,
       project,
-      prompt: benchmark.prompt,
+      prompt,
       history: [],
       attachments: [],
       visualSelections: [],
@@ -133,11 +137,7 @@ async function main() {
   }
 
   // Fetch the privacy-safe metric row persisted by runAgent
-  const recent = await listRecentAgentRunMetrics(20);
-  const metric =
-    recent.find(
-      (row) => row.projectId === null && row.userId === viewer.id && new Date(row.startedAt).getTime() >= startedAt - 5_000,
-    ) ?? recent.find((row) => row.userId === viewer.id);
+  const metric = await getAgentRunMetric(runId, viewer.id);
 
   if (!metric) {
     throw new Error("Could not locate persisted agent_run_metrics row after run.");
@@ -150,40 +150,26 @@ async function main() {
     routeProbes.length === benchmark.requiredRoutes.length &&
     routeProbes.every((p) => p.status >= 200 && p.status < 300 && p.bodyLength > 0 && !p.hasNextErrorOverlay);
 
-  const judgeResult = evaluateBenchmarkRun(benchmark, {
-    buildPassed: metric.status === "completed" && !runError,
-    productionBuilds: Math.max(0, productionBuilds),
-    routeProbes,
-    browserErrors: 0,
-    serverErrors: 0,
-    overflowViewports: [],
-    missingAltCount: 0,
-    unlabeledIconButtons: 0,
-    primaryInteractionPassed: routeJudgeOk,
-    cloudResources: {
-      hasDatabaseTables: false,
-      hasAuthRoutes: false,
-      hasStorageBucket: false,
-      hasEmailAdapter: false,
-    },
-    turns,
-    inputTokens,
+  const assessment = assessAttempt(benchmark, {
+    id: runId, status: runError ? "error" : metric.status,
+    productionBuilds, routeProbes, turns, inputTokens,
   });
 
   const record = {
     id: metric.id,
+    suiteVersion: BENCHMARK_SUITE_VERSION,
     label,
     benchmarkId: benchmark.id,
     mode: metric.mode,
-    status: metric.status,
-    passed: metric.status === "completed" && routeJudgeOk && !runError,
-    slaPassed: judgeResult.passed,
-    judgeFailures: judgeResult.failures,
+    status: runError ? "error" : metric.status,
+    ...assessment,
+    routeJudgeOk,
     errorCategory: metric.errorCategory,
     startedAt: metric.startedAt,
     completedAt: metric.completedAt,
     totalDurationMs: metric.totalDurationMs,
-    timeToFirstPreviewMs: metric.performance.timeToFirstPreviewMs ?? firstPreviewMs,
+    timeToFirstPreviewMs: metric.performance.timeToFirstPreviewMs,
+    firstPreviewEventMs,
     turns,
     inputTokens,
     productionBuilds,
