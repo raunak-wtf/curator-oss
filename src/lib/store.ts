@@ -1,3 +1,4 @@
+import type { RecoveryPhase, RecoveryRecord } from "./temporal/run-checkpoint";
 import { encryptSecret, decryptSecret } from './secrets-crypto';
 import { and, asc, desc, eq, gt, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import * as dbModule from "./db";
@@ -5,6 +6,8 @@ const { db } = dbModule;
 export const isDatabaseConfigured = Boolean(dbModule.isDatabaseConfigured);
 import {
   agentApprovals,
+  agentCheckpoints,
+  pendingCreditSettlements,
   agentRunEvents,
   agentRunMetrics,
   agentRuns,
@@ -139,6 +142,7 @@ type MemoryStore = {
   subscriptions?: UserSubscription[];
   creditUsageEvents?: CreditUsageEvent[];
   agentRunMetrics?: AgentRunMetric[];
+  checkpoints?: Map<string, RecoveryRecord>;
   agentRuns?: AgentRun[];
   agentRunEvents?: AgentRunEvent[];
   nextAgentRunEventId?: number;
@@ -1721,6 +1725,37 @@ export async function getActiveAgentRunForProject(
   return row ? mapAgentRun(row) : null;
 }
 
+// Stored separately so polling a run never loads encrypted conversation or file data.
+export async function readAgentCheckpoint(runId: string): Promise<RecoveryRecord | null> {
+  if (!db) return memory.checkpoints?.get(runId) ?? null;
+  const [row] = await db.select().from(agentCheckpoints).where(eq(agentCheckpoints.runId, runId));
+  return row ?? null;
+}
+
+export async function saveAgentCheckpoint(runId: string, attempt: number, phase: RecoveryPhase, payload: string | null) {
+  const stale = new Error("Build cancelled or superseded by another worker.");
+  if (!db) {
+    const run = memory.agentRuns?.find(item => item.id === runId);
+    if (run?.status !== "running" || run.attempt !== attempt) throw stale;
+    (memory.checkpoints ??= new Map()).set(runId, { attempt, phase, payload });
+    return;
+  }
+  const result = await db.execute(sql`
+    INSERT INTO agent_checkpoints (run_id, attempt, phase, payload)
+    SELECT id, attempt, ${phase}, ${payload} FROM agent_runs
+    WHERE id = ${runId} AND attempt = ${attempt} AND status = 'running' FOR UPDATE
+    ON CONFLICT (run_id) DO UPDATE SET attempt = excluded.attempt,
+      phase = excluded.phase, payload = excluded.payload, updated_at = now()
+    RETURNING run_id
+  `);
+  if (!result.rows.length) throw stale;
+}
+
+export async function clearAgentCheckpoint(runId: string) {
+  if (!db) return void memory.checkpoints?.delete(runId);
+  await db.delete(agentCheckpoints).where(eq(agentCheckpoints.runId, runId));
+}
+
 export async function updateAgentRun(
   id: string,
   patch: Partial<
@@ -1735,6 +1770,7 @@ export async function updateAgentRun(
       | "cancelRequestedAt"
     >
   >,
+  expectedAttempt?: number,
 ): Promise<AgentRun | null> {
   const now = new Date();
   const sanitized = {
@@ -1746,7 +1782,9 @@ export async function updateAgentRun(
   if (!db) {
     const index = (memory.agentRuns ?? []).findIndex((run) => run.id === id);
     if (index < 0) return null;
-    memory.agentRuns![index] = { ...memory.agentRuns![index], ...sanitized };
+    const current = memory.agentRuns![index];
+    if (expectedAttempt !== undefined && (current.attempt !== expectedAttempt || !["queued", "running", "waiting_for_approval"].includes(current.status))) return null;
+    memory.agentRuns![index] = { ...current, ...sanitized };
     return structuredClone(memory.agentRuns![index]);
   }
 
@@ -1768,7 +1806,9 @@ export async function updateAgentRun(
         : {}),
       updatedAt: now,
     })
-    .where(eq(agentRuns.id, id))
+    .where(and(eq(agentRuns.id, id), expectedAttempt === undefined ? undefined : and(
+      eq(agentRuns.attempt, expectedAttempt), inArray(agentRuns.status, ["queued", "running", "waiting_for_approval"]),
+    )))
     .returning();
   return row ? mapAgentRun(row) : null;
 }
@@ -2493,6 +2533,18 @@ export async function refundReservedCredits(userId: string, reservedHundredths: 
     .where(eq(userSubscriptions.userId, userId));
 }
 
+/** A reserved run can settle as usage or as a full release, never both. */
+export async function releaseRunHold(input: Pick<AgentRun, "id" | "ownerId" | "projectId" | "mode" | "reservedCreditsHundredths">) {
+  if (input.reservedCreditsHundredths <= 0) return;
+  return recordCreditUsage({
+    idempotencyKey: input.id, userId: input.ownerId, projectId: input.projectId, messageId: null,
+    mode: input.mode, complexityTier: "light", promptTokens: 0, completionTokens: 0, totalTokens: 0,
+    turns: 0, toolCalls: 0, filesChanged: 0, commandsRun: 0, cloudActions: 0, durationMs: 0,
+    creditsHundredths: 0, reservedHundredths: input.reservedCreditsHundredths,
+    description: "Unused build reservation released",
+  });
+}
+
 export async function recordCreditUsage(input: {
   /** Stable Temporal run id. Replays return the existing ledger entry without charging twice. */
   idempotencyKey?: string;
@@ -2572,66 +2624,69 @@ export async function recordCreditUsage(input: {
     return event;
   }
 
-  return db.transaction(async (tx) => {
-    const insertedEvents = await tx
-      .insert(creditUsageEvents)
-      .values({
-        ...(input.idempotencyKey ? { id: input.idempotencyKey } : {}),
-        userId: input.userId,
-        projectId: input.projectId,
-        messageId: input.messageId,
-        mode: input.mode,
-        complexityTier: input.complexityTier,
-        promptTokens,
-        completionTokens,
-        totalTokens,
-        turns,
-        toolCalls,
-        filesChanged,
-        commandsRun,
-        cloudActions,
-        durationMs,
-        creditsHundredths: safeCredits,
-        description: input.description.slice(0, 300),
-      })
-      .onConflictDoNothing({ target: creditUsageEvents.id })
-      .returning();
-    if (insertedEvents.length === 0 && input.idempotencyKey) {
-      const [existing] = await tx
-        .select()
-        .from(creditUsageEvents)
-        .where(eq(creditUsageEvents.id, input.idempotencyKey))
-        .limit(1);
-      if (existing) return mapCreditUsageEvent(existing);
-      throw new Error("Could not resolve the idempotent credit ledger entry.");
+  const id = input.idempotencyKey ?? crypto.randomUUID();
+  // First persisted intent wins, even if a retry has different timing or message metadata.
+  await db.insert(pendingCreditSettlements).values({
+    id, userId: input.userId, projectId: input.projectId,
+    payload: {
+      messageId: input.messageId, mode: input.mode, complexityTier: input.complexityTier,
+      promptTokens, completionTokens, totalTokens, turns, toolCalls, filesChanged, commandsRun,
+      cloudActions, durationMs, safeCredits, netDelta, description: input.description.slice(0, 300),
+    },
+  }).onConflictDoNothing();
+  await applyPendingSettlement(id);
+  const [event] = await db.select().from(creditUsageEvents)
+    .where(and(eq(creditUsageEvents.id, id), eq(creditUsageEvents.userId, input.userId))).limit(1);
+  if (!event) throw new Error("Credit settlement could not be confirmed.");
+  return mapCreditUsageEvent(event);
+}
+
+// Neon HTTP cannot run an interactive transaction. A single PostgreSQL statement
+// commits ledger, balance and queue removal together, or leaves the intent for retry.
+async function applyPendingSettlement(id: string) {
+  if (!db) return;
+  await db.execute(sql`
+    WITH pending AS (
+      DELETE FROM pending_credit_settlements WHERE id = ${id} RETURNING *
+    ), posted AS (
+      INSERT INTO credit_usage_events
+        (id, user_id, project_id, message_id, mode, complexity_tier, prompt_tokens,
+         completion_tokens, total_tokens, turns, tool_calls, files_changed, commands_run,
+         cloud_actions, duration_ms, credits_hundredths, description)
+      SELECT id, user_id, project_id, (payload->>'messageId')::uuid, payload->>'mode',
+        payload->>'complexityTier', (payload->>'promptTokens')::int, (payload->>'completionTokens')::int,
+        (payload->>'totalTokens')::int, (payload->>'turns')::int, (payload->>'toolCalls')::int,
+        (payload->>'filesChanged')::int, (payload->>'commandsRun')::int, (payload->>'cloudActions')::int,
+        (payload->>'durationMs')::int, (payload->>'safeCredits')::int, payload->>'description'
+      FROM pending ON CONFLICT (id) DO NOTHING RETURNING id
+    )
+    INSERT INTO user_subscriptions AS balance
+      (user_id, plan_code, status, price_cents, currency, monthly_credits_hundredths,
+       credits_balance_hundredths, credits_used_this_period_hundredths, lifetime_credits_used_hundredths)
+    SELECT user_id, ${PRO_PLAN_CODE}, 'inactive', ${PRO_PLAN_PRICE_CENTS}, ${PRO_PLAN_CURRENCY},
+      ${PRO_MONTHLY_CREDITS_HUNDREDTHS}, greatest(0, -(payload->>'netDelta')::int),
+      (payload->>'safeCredits')::int, (payload->>'safeCredits')::int
+    FROM pending JOIN posted USING (id)
+    ON CONFLICT (user_id) DO UPDATE SET
+      credits_balance_hundredths = greatest(0, balance.credits_balance_hundredths - (SELECT (payload->>'netDelta')::int FROM pending)),
+      credits_used_this_period_hundredths = balance.credits_used_this_period_hundredths + excluded.credits_used_this_period_hundredths,
+      lifetime_credits_used_hundredths = balance.lifetime_credits_used_hundredths + excluded.lifetime_credits_used_hundredths,
+      updated_at = now()
+  `);
+}
+
+export async function reconcilePendingSettlements() {
+  if (!db) return;
+  const pending = await db.select({ id: pendingCreditSettlements.id }).from(pendingCreditSettlements)
+    .orderBy(asc(pendingCreditSettlements.updatedAt)).limit(25);
+  for (const { id } of pending) {
+    try {
+      await applyPendingSettlement(id);
+    } catch {
+      console.error("agent.pending_settlement_failed", { id });
+      await db.update(pendingCreditSettlements).set({ updatedAt: new Date() }).where(eq(pendingCreditSettlements.id, id));
     }
-
-    await tx
-      .insert(userSubscriptions)
-      .values({
-        userId: input.userId,
-        planCode: PRO_PLAN_CODE,
-        status: "inactive",
-        priceCents: PRO_PLAN_PRICE_CENTS,
-        currency: PRO_PLAN_CURRENCY,
-        monthlyCreditsHundredths: PRO_MONTHLY_CREDITS_HUNDREDTHS,
-        creditsBalanceHundredths: 0,
-        creditsUsedThisPeriodHundredths: safeCredits,
-        lifetimeCreditsUsedHundredths: safeCredits,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: userSubscriptions.userId,
-        set: {
-          creditsBalanceHundredths: sql`GREATEST(0, ${userSubscriptions.creditsBalanceHundredths} - ${netDelta})`,
-          creditsUsedThisPeriodHundredths: sql`${userSubscriptions.creditsUsedThisPeriodHundredths} + ${safeCredits}`,
-          lifetimeCreditsUsedHundredths: sql`${userSubscriptions.lifetimeCreditsUsedHundredths} + ${safeCredits}`,
-          updatedAt: now,
-        },
-      });
-
-    return mapCreditUsageEvent(insertedEvents[0]);
-  });
+  }
 }
 
 /**

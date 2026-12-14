@@ -259,3 +259,8 @@ describe("Cognix Cloud services & AI tools", () => {
     expect(statements[2]).toContain("INSERT INTO \"user\"");
   });
 });
+
+it("never reports an unsupported connection as an empty database", async () => {
+  const { inspectProjectTables } = await import("./neon");
+  await expect(inspectProjectTables("invalid")).rejects.toThrow(/compatible Neon connection/);
+});

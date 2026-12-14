@@ -27,6 +27,8 @@ describe("frontend design blueprint", () => {
     expect(blueprint?.direction).toContain("financial ledger");
     expect(blueprint?.composition).toContain("Open directly on the work");
     expect(blueprint?.guideTopics).toContain("design-critique");
+    expect(blueprint?.guideTopics).toContain("component-motion");
+    expect(blueprint?.interactionIntent).toContain("Keep work immediately usable");
   });
 
   it("routes screenshot work to reference forensics and renders compact contextual instructions", () => {
@@ -36,9 +38,25 @@ describe("frontend design blueprint", () => {
       hasVisualReference: true,
     });
     expect(blueprint?.guideTopics).toContain("reference-forensics");
+    expect(blueprint?.guideTopics).toContain("component-motion");
     const rendered = renderFrontendDesignBlueprint(blueprint);
     expect(rendered).toContain("<frontend_design_blueprint>");
     expect(rendered).toContain("surface: commerce");
     expect(rendered.length).toBeLessThan(2_500);
+  });
+
+  it("routes focused animation work to component craft without deepening small edits", () => {
+    const blueprint = createFrontendDesignBlueprint({
+      prompt: "Add animations to the submit button",
+      isNewProject: false,
+    });
+    expect(blueprint?.depth).toBe("lightweight");
+    expect(blueprint?.guideTopics).toContain("component-motion");
+    const spacing = createFrontendDesignBlueprint({
+      prompt: "Increase the settings button spacing",
+      isNewProject: false,
+    });
+    expect(spacing?.guideTopics).not.toContain("component-motion");
+    expect(createFrontendDesignBlueprint({ prompt: "Fix the webhook retry API", isNewProject: false })).toBeNull();
   });
 });

@@ -1,0 +1,62 @@
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+
+const pg = new PGlite();
+vi.doMock("../db", async () => ({
+  ...await vi.importActual<typeof import("../db")>("../db"),
+  db: drizzle(pg),
+}));
+const { IDEMPOTENT_SCHEMA_PATCHES } = await import("../db");
+const store = await import("../store");
+
+beforeAll(async () => {
+  await pg.exec(`
+    CREATE TABLE users (id text primary key);
+    CREATE TABLE projects (id uuid primary key);
+    CREATE TABLE agent_runs (id uuid primary key, attempt int, status text);
+    INSERT INTO users VALUES ('owner');
+  `);
+  for (const statement of IDEMPOTENT_SCHEMA_PATCHES) {
+    if (/^CREATE TABLE IF NOT EXISTS "(user_subscriptions|credit_usage_events|agent_checkpoints|pending_credit_settlements)"/.test(statement)) {
+      await pg.exec(statement);
+    }
+  }
+  await pg.exec(readFileSync("drizzle/0014_run_recovery.sql", "utf8"));
+  await pg.exec("INSERT INTO user_subscriptions(user_id, credits_balance_hundredths) VALUES ('owner', 500)");
+}, 30000);
+afterAll(async () => { await pg.close(); });
+
+it("rolls back a failed posting, reconciles it and ignores duplicate delivery", async () => {
+  const entry = {
+    idempotencyKey: crypto.randomUUID(), userId: "owner", projectId: null, messageId: null,
+    mode: "build" as const, complexityTier: "standard" as const, promptTokens: 10, completionTokens: 2,
+    totalTokens: 12, turns: 1, toolCalls: 1, filesChanged: 1, commandsRun: 0, cloudActions: 0,
+    durationMs: 400, creditsHundredths: 75, reservedHundredths: 50, description: "Test run",
+  };
+  await pg.exec("ALTER TABLE user_subscriptions ADD CONSTRAINT simulate_failure CHECK (lifetime_credits_used_hundredths = 0)");
+  await expect(store.recordCreditUsage(entry)).rejects.toThrow();
+  expect((await pg.query("SELECT id FROM pending_credit_settlements")).rows).toHaveLength(1);
+  expect((await pg.query("SELECT id FROM credit_usage_events")).rows).toHaveLength(0);
+  await pg.exec("ALTER TABLE user_subscriptions DROP CONSTRAINT simulate_failure");
+  await store.reconcilePendingSettlements();
+  expect((await pg.query("SELECT id FROM pending_credit_settlements")).rows).toHaveLength(0);
+  const replay = await store.recordCreditUsage({ ...entry, creditsHundredths: 200 });
+  expect(replay.creditsHundredths).toBe(75);
+  expect((await pg.query("SELECT credits_balance_hundredths, lifetime_credits_used_hundredths FROM user_subscriptions")).rows)
+    .toEqual([{ credits_balance_hundredths: 475, lifetime_credits_used_hundredths: 75 }]);
+});
+
+it("fences stale and cancelled checkpoint writes in PostgreSQL", async () => {
+  const id = crypto.randomUUID();
+  await pg.query("INSERT INTO agent_runs VALUES ($1, 2, 'running')", [id]);
+  await store.saveAgentCheckpoint(id, 2, "ready", "encrypted");
+  await expect(store.saveAgentCheckpoint(id, 1, "executing", null)).rejects.toThrow(/superseded/);
+  expect(await store.readAgentCheckpoint(id)).toMatchObject({ phase: "ready", payload: "encrypted" });
+  await store.saveAgentCheckpoint(id, 2, "executing", null);
+  await pg.query("UPDATE agent_runs SET status = 'cancel_requested' WHERE id = $1", [id]);
+  await expect(store.saveAgentCheckpoint(id, 2, "ready", "late")).rejects.toThrow(/cancelled/);
+  await store.clearAgentCheckpoint(id);
+  expect(await store.readAgentCheckpoint(id)).toBeNull();
+});

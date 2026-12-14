@@ -157,7 +157,7 @@ export function BillingClient({ viewer, initialSummary, checkoutStatus }: Billin
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[13px] font-medium text-white/80 transition-colors hover:bg-white/[0.08] hover:text-white"
             >
               <ArrowLeft className="size-3.5" aria-hidden="true" />
-              Back to Cognix
+              Back to Curator
             </Link>
             <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-white">Billing &amp; Usage</h1>
           </div>

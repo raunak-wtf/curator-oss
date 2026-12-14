@@ -1,3 +1,5 @@
+import { openTurn } from "./run-checkpoint";
+import { isSecretsEncryptionConfigured } from "../secrets-crypto";
 import { Context, heartbeat } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/common";
 import { runAgent } from "@/lib/ai/runner";
@@ -5,6 +7,9 @@ import { deployPublishedApp } from "@/lib/daytona";
 import { verifyProjectDomains } from "@/lib/dns";
 import {
   appendAgentRunEvent,
+  readAgentCheckpoint,
+  saveAgentCheckpoint,
+  clearAgentCheckpoint,
   createMessage,
   getAgentRun,
   getAttachment,
@@ -13,6 +18,7 @@ import {
   getProject,
   getSkillsByNames,
   listMessages,
+  releaseRunHold,
   updateAgentRun,
   updateProject,
 } from "@/lib/store";
@@ -49,6 +55,9 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
   const run = await getAgentRun(input.runId);
   if (!run) throw new Error(`Agent run ${input.runId} does not exist.`);
   if (run.status === "completed" || run.status === "cancelled") return;
+  if (run.status === "failed") {
+    throw ApplicationFailure.nonRetryable(run.error || "Build failed. Retry from the workspace.", "CognixAgentRunFailed");
+  }
   const latestPersistedEvent = await getLatestAgentRunEvent(run.id);
   if (latestPersistedEvent?.event.type === "done") {
     await updateAgentRun(run.id, {
@@ -59,6 +68,28 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
     return;
   }
 
+  // A worker can exit between persisting the terminal event and updating the run row.
+  // Never re-enter the agent after a terminal event or a pending cancellation.
+  if (latestPersistedEvent?.event.type === "error" || run.status === "cancel_requested") {
+    const cancelled = run.status === "cancel_requested";
+    if (cancelled && run.attempt === 0 && run.reservedCreditsHundredths > 0) await releaseRunHold(run);
+    const message = latestPersistedEvent?.event.type === "error" ? latestPersistedEvent.event.message : "Build cancelled.";
+    const project = await getProject(run.projectId, run.ownerId);
+    if (project) {
+      await updateProject(project.id, run.ownerId, {
+        status: project.publishedAt ? "published" : cancelled ? "draft" : "error",
+      });
+    }
+    if (latestPersistedEvent?.event.type !== "error") {
+      await appendAgentRunEvent(run.id, { type: "error", message });
+    }
+    await updateAgentRun(run.id, {
+      status: cancelled ? "cancelled" : "failed", completedAt: new Date().toISOString(),
+      error: cancelled ? null : message,
+    });
+    if (cancelled) return;
+    throw ApplicationFailure.nonRetryable(message, "CognixAgentRunFailed");
+  }
   const project = await getProject(run.projectId, run.ownerId);
   const userMessage = run.userMessageId
     ? await getMessage(run.userMessageId, run.projectId)
@@ -73,15 +104,12 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
     getSkillsByNames(run.ownerId, run.input.skillNames),
   ]);
   const startedAt = new Date().toISOString();
-  await Promise.all([
-    updateAgentRun(run.id, {
-      status: "running",
-      attempt: run.attempt + 1,
-      startedAt: run.startedAt ?? startedAt,
-      error: null,
-    }),
-    updateProject(project.id, run.ownerId, { status: "building" }),
-  ]);
+  const attempt = run.attempt + 1;
+  const claimed = await updateAgentRun(run.id, {
+    status: "running", attempt, startedAt: run.startedAt ?? startedAt, error: null,
+  }, run.attempt);
+  if (!claimed) throw new Error("Run ownership changed before worker startup.");
+  await updateProject(project.id, run.ownerId, { status: "building" });
 
   let terminalEventPersisted = false;
   let heartbeatError: unknown;
@@ -134,7 +162,19 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
 
   try {
     heartbeat({ runId: run.id, type: "started" });
+    const prior = run.attempt > 0 ? await readAgentCheckpoint(run.id) : null;
+    if (run.attempt > 0 && !prior && latestPersistedEvent) {
+      throw new Error("No safe checkpoint is available. Inspect the latest workspace changes before continuing.");
+    }
+    if (prior && prior.phase !== "ready" && run.reservedCreditsHundredths > 0) {
+      // A previously queued or posted charge takes precedence over this release.
+      await releaseRunHold(run);
+    }
+    const resume = prior ? openTurn(run.id, prior) : undefined;
     await runAgent({
+      resume,
+      checkpoint: isSecretsEncryptionConfigured ? (phase, payload) =>
+        saveAgentCheckpoint(run.id, attempt, phase, payload) : undefined,
       project,
       prompt: userMessage.content,
       history: history.filter((message) => message.id !== userMessage.id),
@@ -155,10 +195,15 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
       error: null,
     });
   } catch (error) {
+    // Drain buffered tokens first so a trailing token cannot obscure the terminal event.
+    await flushTokens().catch(() => undefined);
+    if (terminalEventPersisted) throw error;
     const latestRun = await getAgentRun(run.id);
+    if (latestRun && latestRun.attempt !== attempt) throw error;
     const cancelled = latestRun?.status === "cancel_requested";
     const message = cancelled ? "Build cancelled." : publicAgentError(error);
-    if (!terminalEventPersisted) await appendAgentRunEvent(run.id, { type: "error", message });
+    await appendAgentRunEvent(run.id, { type: "error", message });
+    terminalEventPersisted = true;
     await Promise.allSettled([
       updateProject(project.id, run.ownerId, {
         status: cancelled ? (project.publishedAt ? "published" : "draft") : project.publishedAt ? "published" : "error",
@@ -176,6 +221,7 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
     await flushTokens().catch(() => undefined);
     await eventWriteChain.catch(() => undefined);
     clearInterval(heartbeatTimer);
+    if (terminalEventPersisted) await clearAgentCheckpoint(run.id).catch(() => undefined);
     Context.current().log.info("Cognix agent Activity settled", { runId: run.id });
   }
 }
@@ -195,7 +241,7 @@ export async function executePublishProjectActivity(input: PublishProjectWorkflo
   }, 15_000);
   try {
     heartbeat({ projectId: input.projectId, type: "publishing" });
-    await deployPublishedApp(project);
+    await deployPublishedApp(project, input.slug);
     if (heartbeatError) throw heartbeatError;
     await updateProject(project.id, project.ownerId, {
       publishSlug: input.slug,

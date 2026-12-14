@@ -1,3 +1,4 @@
+import { projectAuthOrigins } from "./project-auth-origins";
 import { createStarterImage } from "./scaffold/starter-image";
 import path from "node:path";
 import { CodeLanguage, Daytona, DaytonaNotFoundError, type Sandbox } from "@daytona/sdk";
@@ -66,6 +67,21 @@ function getClient() {
     });
   }
   return client;
+}
+
+/** Private, disposable integration fixture. Never attach a customer project or its secrets. */
+export async function withReleaseFixture(run: (sandbox: Sandbox) => Promise<void>) {
+  const sandbox = await getClient().create({
+    name: "curator-test-" + crypto.randomUUID().slice(0, 12),
+    image: "node:22-bookworm", language: CodeLanguage.TYPESCRIPT, public: false,
+    autoStopInterval: 5, autoDeleteInterval: 10,
+    labels: { purpose: "release-smoke" },
+  }, { timeout: 180 });
+  try {
+    await run(sandbox);
+  } finally {
+    await sandbox.delete(60);
+  }
 }
 
 export async function getSandbox(project: Project): Promise<Sandbox | null> {
@@ -220,8 +236,8 @@ async function isPreviewUrlHealthy(url: string, timeoutMs = 8_000) {
   }
 }
 
-export async function writeProjectEnvFiles(sandbox: Sandbox, project: Project, root: string) {
-  const { getDecryptedSecrets, upsertSecret } = await import("./store");
+export async function writeProjectEnvFiles(sandbox: Sandbox, project: Project, root: string, releaseRoot?: string) {
+  const { getDecryptedSecrets, upsertSecret, listProjectDomains } = await import("./store");
   const { renderEnvFile } = await import("./env-files");
   const { rewriteLegacyBucketlineUrl } = await import("./cloud/bucketline");
   const { deriveServerActionsEncryptionKey } = await import("./secrets-crypto");
@@ -244,8 +260,20 @@ export async function writeProjectEnvFiles(sandbox: Sandbox, project: Project, r
       effectiveSecrets.BETTER_AUTH_URL = previewOrigin;
     }
   }
+  if (project.mode !== "security" && effectiveSecrets.BETTER_AUTH_SECRET) {
+    const domains = project.publishedAt ? await listProjectDomains(project.id) : [];
+    effectiveSecrets.COGNIX_AUTH_ORIGINS = projectAuthOrigins(project, domains, effectiveSecrets.BETTER_AUTH_URL);
+  }
   const secretKeys = Object.keys(effectiveSecrets);
   const envContent = renderEnvFile(effectiveSecrets);
+
+  if (releaseRoot) {
+    const file = path.posix.join(releaseRoot, ".env.local");
+    await sandbox.fs.uploadFile(Buffer.from(envContent), path.posix.relative(path.posix.dirname(root), file));
+    const chmod = await sandbox.process.executeCommand(`chmod 600 ${shellQuote(file)}`, root, undefined, 10);
+    if (chmod.exitCode !== 0) throw new Error("Could not secure the release environment. Retry publishing.");
+    return { secretCount: secretKeys.length };
+  }
 
   if (project.mode === "security") {
     // Security mode works on the user's own repository: keep secrets outside it, so they never show up as a change
@@ -430,7 +458,7 @@ async function pauseDevelopmentPreview(sandbox: Sandbox, project: Project, root:
   }
   if (health.reachable) {
     await sandbox.process.executeCommand(
-      "if command -v fuser >/dev/null 2>&1; then fuser -k 3000/tcp >/dev/null 2>&1 || true; else pkill -f 'next-server|next dev|--port 3000' >/dev/null 2>&1 || true; fi",
+      "if command -v fuser >/dev/null 2>&1; then fuser -k 3000/tcp >/dev/null 2>&1 || true; else pkill -f '[n]ext (dev|start).*--port 3000( |$)' >/dev/null 2>&1 || true; fi",
       root,
       undefined,
       20,
@@ -452,12 +480,13 @@ async function resumeDevelopmentPreview(sandbox: Sandbox, project: Project, root
     },
     30,
   );
-  await sandbox.process.executeCommand(
+  const wait = await sandbox.process.executeCommand(
     "for i in $(seq 1 60); do status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/ || true); case \"$status\" in 2*|3*) exit 0 ;; esac; sleep 1; done; exit 1",
     root,
     undefined,
     70,
   );
+  if (wait.exitCode !== 0) throw new Error("The preview did not become healthy. Check the server logs and retry.");
 }
 
 export async function shutdownDevelopmentPreview(project: Project): Promise<{ stoppedSandbox: boolean; pausedServer: boolean }> {
@@ -553,7 +582,51 @@ async function configurePublishedLifecycle(sandbox: Sandbox) {
   }
 }
 
-export async function deployPublishedApp(project: Project) {
+/** Promote on the same filesystem. Keep the last good directory through every health check. */
+export async function activateCandidate<T>(options: {
+  sandbox: Sandbox;
+  root: string;
+  current: string;
+  candidate: string;
+  previous: string;
+  hadCurrent: boolean;
+  stop: () => Promise<unknown>;
+  start: (rollback: boolean) => Promise<T>;
+}) {
+  const { sandbox, root, current, candidate, previous, hadCurrent, stop, start } = options;
+  const move = async (from: string, to: string) => {
+    const result = await sandbox.process.executeCommand(
+      `test ! -e ${shellQuote(to)} && mv -- ${shellQuote(from)} ${shellQuote(to)}`, root, undefined, 60,
+    );
+    if (result.exitCode !== 0) throw new Error("Release directory switch failed. Check available disk space and retry.");
+  };
+  await stop();
+  let backedUp = false;
+  let activated = false;
+  try {
+    if (hadCurrent) {
+      await move(current, previous);
+      backedUp = true;
+    }
+    await move(candidate, current);
+    activated = true;
+    return await start(false);
+  } catch (failure) {
+    try {
+      if (activated) {
+        await stop();
+        await move(current, candidate);
+      }
+      if (backedUp) await move(previous, current);
+      if (hadCurrent) await start(true);
+    } catch (rollbackError) {
+      throw new AggregateError([failure, rollbackError], "Release and rollback failed. Check the saved previous release before retrying.");
+    }
+    throw failure;
+  }
+}
+
+export async function deployPublishedApp(project: Project, slug = project.publishSlug) {
   const sandbox = await getSandbox(project);
   if (!sandbox) throw new Error("Build the app before publishing it.");
   const root = await getProjectRoot(sandbox);
@@ -562,10 +635,6 @@ export async function deployPublishedApp(project: Project) {
   try {
     const sourcePackage = await sandbox.process.executeCommand("test -f package.json", root, undefined, 10);
     if (sourcePackage.exitCode !== 0) throw new Error("The project is missing package.json.");
-
-    if (project.mode !== "security") {
-      await writeProjectEnvFiles(sandbox, project, root).catch(() => undefined);
-    }
 
     const sourceNodeModules = path.posix.join(root, "node_modules");
     const stagingNodeModules = path.posix.join(paths.staging, "node_modules");
@@ -588,6 +657,9 @@ export async function deployPublishedApp(project: Project) {
       );
     }
 
+    if (slug && project.mode !== "security") {
+      await writeProjectEnvFiles(sandbox, { ...project, publishSlug: slug, publishedAt: new Date().toISOString() }, root, paths.staging);
+    }
     const buildLimitsPath = path.posix.join(paths.staging, ".cognix-build-limits.cjs");
     const relativeBuildLimitsPath = path.posix.relative(path.posix.dirname(root), buildLimitsPath);
     await sandbox.fs.uploadFile(Buffer.from(publishedBuildLimitsSource), relativeBuildLimitsPath);
@@ -615,41 +687,30 @@ export async function deployPublishedApp(project: Project) {
       10,
     );
     const hadCurrent = currentCheck.exitCode === 0;
-    await stopPublishedSession(sandbox, project);
-    const swap = await sandbox.process.executeCommand(
-      `rm -rf ${shellQuote(paths.previous)} && ${hadCurrent ? `mv ${shellQuote(paths.current)} ${shellQuote(paths.previous)} && ` : ""}mv ${shellQuote(paths.staging)} ${shellQuote(paths.current)}`,
-      root,
-      undefined,
-      60,
-    );
-    if (swap.exitCode !== 0) {
-      await sandbox.process.executeCommand(`rm -rf ${shellQuote(paths.staging)}`, root, undefined, 60);
-      throw new Error(`The production release could not be activated:\n${swap.result.slice(-4000)}`);
+    const rollbackPath = paths.staging.replace("/staging-", "/rollback-");
+    const runtimeUrl = await activateCandidate({
+      sandbox, root, current: paths.current, previous: rollbackPath, candidate: paths.staging, hadCurrent,
+      stop: async () => {
+        publishedRuntimes.delete(project.id);
+        forgetPublishedProxyTarget(project.id);
+        await stopPublishedSession(sandbox, project);
+      },
+      start: async rollback => {
+        const startCommand = rollback ? await publishedStartCommand(sandbox, paths.current) : command;
+        await startPublishedProcess(sandbox, project, paths.current, startCommand);
+        if (!rollback) await configurePublishedLifecycle(sandbox);
+        const url = await getVerifiedSignedPreviewUrl(sandbox, PUBLISHED_PORT);
+        if (!url) throw new Error("The production server started, but its public proxy did not become ready.");
+        rememberPublishedRuntime(project.id, url);
+        return url;
+      },
+    });
+    if (hadCurrent) {
+      await sandbox.process.executeCommand(
+        `rm -rf -- ${shellQuote(paths.previous)} && mv -- ${shellQuote(rollbackPath)} ${shellQuote(paths.previous)}`,
+        root, undefined, 60,
+      ).catch(() => undefined);
     }
-
-    try {
-      await startPublishedProcess(sandbox, project, paths.current, command);
-    } catch (error) {
-      await stopPublishedSession(sandbox, project);
-      if (hadCurrent) {
-        await sandbox.process.executeCommand(
-          `rm -rf ${shellQuote(paths.current)} && mv ${shellQuote(paths.previous)} ${shellQuote(paths.current)}`,
-          root,
-          undefined,
-          60,
-        );
-        const previousCommand = await publishedStartCommand(sandbox, paths.current);
-        await startPublishedProcess(sandbox, project, paths.current, previousCommand).catch(() => undefined);
-      }
-      throw error;
-    }
-
-    await sandbox.process.executeCommand(`rm -rf ${shellQuote(paths.previous)}`, root, undefined, 60);
-    await configurePublishedLifecycle(sandbox);
-    const runtimeUrl = await getVerifiedSignedPreviewUrl(sandbox, PUBLISHED_PORT);
-    if (!runtimeUrl) throw new Error("The production server started, but its public proxy did not become ready.");
-    rememberPublishedRuntime(project.id, runtimeUrl);
-    forgetPublishedProxyTarget(project.id);
     return { runtimeUrl, port: PUBLISHED_PORT };
   } finally {
     if (resumePreview) {
@@ -1041,8 +1102,21 @@ export async function restartDevelopmentPreview(sandbox: Sandbox, project: Proje
   await resumeDevelopmentPreview(sandbox, project, root);
 }
 
-/** Rebuilds `.next` and restarts the port-3000 preview server after direct visual/theme file edits. */
+const previewRebuilds = new Map<string, Promise<void>>();
+
+/** Serialize visual edits so a slower build cannot replace a more recent revision. */
 export async function rebuildAndRestartPreview(project: Project) {
+  const prior = previewRebuilds.get(project.id);
+  const job = (prior ?? Promise.resolve()).catch(() => undefined).then(() => rebuildVisualPreview(project));
+  previewRebuilds.set(project.id, job);
+  try {
+    await job;
+  } finally {
+    if (previewRebuilds.get(project.id) === job) previewRebuilds.delete(project.id);
+  }
+}
+
+async function rebuildVisualPreview(project: Project) {
   if (!project.sandboxId || !isDaytonaConfigured) return;
   const sandbox = await getSandbox(project);
   if (!sandbox) return;
@@ -1050,35 +1124,40 @@ export async function rebuildAndRestartPreview(project: Project) {
   const hasNextBuild = await sandbox.process.executeCommand("test -f .next/BUILD_ID", root, undefined, 10);
   if (hasNextBuild.exitCode !== 0) return;
 
-  const limitsFile = runtimeLimitsPath(root);
-  const limitsScript = `const os=require("node:os"),c=os.cpus.bind(os);os.cpus=()=>c().slice(0,1);if(os.availableParallelism)os.availableParallelism=()=>1;`;
-  await sandbox.process
-    .executeCommand(`printf '%s\\n' ${shellQuote(limitsScript)} > ${shellQuote(limitsFile)}`, root, undefined, 10)
-    .catch(() => undefined);
-
-  await pauseDevelopmentPreview(sandbox, project, root);
-  const build = await sandbox.process.executeCommand(
-    "npm run build",
-    root,
-    {
-      CI: "1",
-      COGNIX_HOSTED_PREVIEW: "1",
-      NEXT_TELEMETRY_DISABLED: "1",
-      NODE_OPTIONS: `--max-old-space-size=680 --require=${limitsFile}`,
-    },
-    240,
-  );
-  if (build.exitCode !== 0) {
-    // Remove stale BUILD_ID so `resumeDevelopmentPreview` falls back to `npm run dev` cleanly.
-    await sandbox.process.executeCommand("rm -f .next/BUILD_ID", root, undefined, 10).catch(() => undefined);
+  const stage = path.posix.join(path.posix.dirname(root), ".cognix-preview-" + crypto.randomUUID());
+  const limits = path.posix.join(stage, ".cognix-build-limits.cjs");
+  const previous = stage + ".previous";
+  try {
+    const prepared = await sandbox.process.executeCommand([
+      `mkdir -m 700 -- ${shellQuote(stage)}`,
+      `tar --exclude='./node_modules' --exclude='./.next' --exclude='./.git' --exclude='./.cognix-*' -cf - . | tar -xf - -C ${shellQuote(stage)}`,
+      clonePublishedDependenciesCommand(path.posix.join(root, "node_modules"), path.posix.join(stage, "node_modules")),
+    ].join(" && "), root, undefined, 120);
+    if (prepared.exitCode !== 0) throw new Error("Preview staging failed. Check disk space and retry.");
+    await sandbox.fs.uploadFile(Buffer.from(publishedBuildLimitsSource), path.posix.relative(path.posix.dirname(root), limits));
+    const build = await sandbox.process.executeCommand("npm run build && test -s .next/BUILD_ID", stage, {
+      CI: "1", COGNIX_HOSTED_PREVIEW: "1", NEXT_TELEMETRY_DISABLED: "1",
+      NODE_OPTIONS: `--max-old-space-size=680 --require=${limits}`,
+    }, 240);
+    if (build.exitCode !== 0) throw new Error("Preview build failed. The previous version is still running.");
+    await activateCandidate({
+      sandbox, root, current: path.posix.join(root, ".next"), candidate: path.posix.join(stage, ".next"),
+      previous, hadCurrent: true,
+      stop: () => stopDevelopmentPreview(sandbox, project, root),
+      start: () => resumeDevelopmentPreview(sandbox, project, root),
+    });
+    await sandbox.process.executeCommand(`rm -rf -- ${shellQuote(previous)}`, root, undefined, 60).catch(() => undefined);
+  } finally {
+    await sandbox.process.executeCommand(`rm -rf -- ${shellQuote(stage)}`, root, undefined, 60).catch(() => undefined);
   }
-  forgetPreviewProxyTarget(project.id);
-  await resumeDevelopmentPreview(sandbox, project, root);
 }
 
-export async function syncProjectEnv(project: Project) {
+export async function syncProjectEnv(project: Project, options: { strict?: boolean } = {}) {
   const sandbox = await getSandbox(project);
-  if (!sandbox) return;
+  if (!sandbox) {
+    if (options.strict) throw new Error("Workspace unavailable. Reconnect the preview and retry.");
+    return;
+  }
 
   const root = await getProjectRoot(sandbox);
   await writeProjectEnvFiles(sandbox, project, root);
@@ -1101,7 +1180,9 @@ export async function syncProjectEnv(project: Project) {
 
   const health = await getPreviewHealth(sandbox, 3000);
   if (hasActiveCommand || health.reachable) {
-    await restartDevelopmentPreview(sandbox, project, root).catch(() => undefined);
+    await restartDevelopmentPreview(sandbox, project, root).catch((error) => {
+      if (options.strict) throw error;
+    });
   }
 }
 

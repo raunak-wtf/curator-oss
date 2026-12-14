@@ -85,7 +85,7 @@ export function GitPanel({
           <p className="mt-1 max-w-md text-[13px] leading-5 text-white/55">
             {security
               ? "Review the agent's changes, then commit and push them yourself. Checkpoints let you undo any run."
-              : "Save this project to GitHub, and use Cognix's checkpoints to review or undo any build."}
+              : "Save this project to GitHub, and use Curator's checkpoints to review or undo any build."}
           </p>
         </div>
 

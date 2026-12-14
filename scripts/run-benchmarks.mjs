@@ -202,12 +202,8 @@ function normalizeRun(raw) {
   const productionBuilds =
     finiteNumber(raw.productionBuilds) ?? finiteNumber(commands?.productionBuilds);
 
-  let passed = false;
-  if (typeof raw.passed === "boolean") {
-    passed = raw.passed;
-  } else if (typeof raw.status === "string") {
-    passed = raw.status === "completed";
-  }
+  // A completed worker run is not an assessment of the generated application.
+  const passed = typeof raw.passed === "boolean" ? raw.passed : null;
 
   const stages = {};
   if (perf?.stages && typeof perf.stages === "object") {
@@ -225,7 +221,7 @@ function normalizeRun(raw) {
     inputTokens,
     productionBuilds,
     passed,
-    status: typeof raw.status === "string" ? raw.status : passed ? "completed" : "failed",
+    status: typeof raw.status === "string" ? raw.status : "unknown",
     stages,
     architecture: perf?.architecture ?? raw.architecture ?? null,
   };
@@ -248,9 +244,14 @@ function loadMetricsFile(filePath) {
 }
 
 function summarizeRuns(runs, benchmarkId = null) {
+  if (benchmarkId && runs.some(run => run.benchmarkId)) {
+    runs = runs.filter(run => run.benchmarkId === benchmarkId);
+  }
   const pick = (key) => runs.map((run) => run[key]).filter((v) => typeof v === "number" && Number.isFinite(v));
   const passedCount = runs.filter((run) => run.passed).length;
-  const passRate = runs.length === 0 ? null : passedCount / runs.length;
+  const assessedCount = runs.filter(run => run.passed !== null).length;
+  const completedCount = runs.filter(run => run.status === "completed").length;
+  const passRate = assessedCount === 0 ? null : passedCount / assessedCount;
 
   const metrics = {};
   for (const spec of METRIC_SPECS) {
@@ -305,6 +306,8 @@ function summarizeRuns(runs, benchmarkId = null) {
 
   return {
     runCount: runs.length,
+    completedCount,
+    assessedCount,
     passedCount,
     passRate,
     metrics,
@@ -380,6 +383,10 @@ function evaluate(filePath, options = {}) {
     if (baselineSummary.passRate !== null && summary.passRate !== null && summary.passRate < baselineSummary.passRate) {
       regressions.push("passRate");
     }
+    if (baselineSummary.assessedCount && (!summary.runCount ||
+      summary.assessedCount / summary.runCount < baselineSummary.assessedCount / baselineSummary.runCount)) {
+      regressions.push("assessmentCoverage");
+    }
   }
 
   if (options.json) {
@@ -397,8 +404,9 @@ function evaluate(filePath, options = {}) {
   }
 
   console.log(`Benchmark runs: ${summary.runCount}`);
+  console.log(`Reported completed: ${summary.completedCount}. Unassessed: ${summary.runCount - summary.assessedCount}.`);
   console.log(
-    `Pass rate: ${summary.passRate === null ? "n/a" : `${(summary.passRate * 100).toFixed(0)}% (${summary.passedCount}/${summary.runCount})`}`,
+    `Explicit assessment pass rate: ${summary.passRate === null ? "n/a" : `${(summary.passRate * 100).toFixed(0)}% (${summary.passedCount}/${summary.assessedCount})`}`,
   );
   for (const spec of METRIC_SPECS) {
     const m = summary.metrics[spec.key];

@@ -109,3 +109,23 @@ export function partitionToolCallBatches(
 
   return batches;
 }
+
+/** Commit complete waves in request order. A dispatched write is never assumed safe to repeat. */
+export async function executeToolWaves<T>(options: {
+  calls: AccumulatedToolCall[];
+  serial: boolean;
+  dispatch: (call: AccumulatedToolCall) => Promise<T>;
+  beforeEffect: () => Promise<void>;
+  commit: (results: T[], pending: AccumulatedToolCall[]) => Promise<void>;
+}) {
+  const batches = options.serial
+    ? options.calls.map((call, index) => ({ items: [{ call, index }] }))
+    : partitionToolCallBatches(options.calls);
+  for (const { items } of batches) {
+    if (items.some(({ call }) => !PARALLEL_READ_ONLY_TOOLS.has(call.function.name))) {
+      await options.beforeEffect();
+    }
+    const results = await Promise.all(items.map(({ call }) => options.dispatch(call)));
+    await options.commit(results, options.calls.slice(items[items.length - 1].index + 1));
+  }
+}

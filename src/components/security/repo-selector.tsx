@@ -18,7 +18,7 @@ let cachedRepositories: Repository[] | null = null;
 
 const RETURN_TO = "/security-scanner";
 
-/** Picks which of the user's GitHub repositories Security mode reviews. Read-only: Cognix never pushes to it. */
+/** Picks which of the user's GitHub repositories Security mode reviews. Read-only: Curator never pushes to it. */
 export function RepoSelector({
   signedIn,
   value,
@@ -111,7 +111,7 @@ export function RepoSelector({
           aria-controls={open ? listId : undefined}
           onClick={() => (open ? close() : setOpen(true))}
           className={cn(trigger, value && "text-white")}
-          title="Repository to review. Cognix only reads it."
+          title="Repository to review. Curator only reads it."
         >
           <GitHubMark className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate font-mono">{value ?? "Choose a repository"}</span>
@@ -229,7 +229,7 @@ export function RepoSelector({
           </div>
 
           <div className="flex items-center justify-between gap-2 border-t border-white/[0.07] px-3 py-2 text-[11.5px] text-white/40">
-            <span>Read-only. Cognix never pushes to it.</span>
+            <span>Read-only. Curator never pushes to it.</span>
             <a
               href="https://github.com/settings/installations"
               target="_blank"

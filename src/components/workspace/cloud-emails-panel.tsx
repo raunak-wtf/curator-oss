@@ -101,8 +101,8 @@ export function CloudEmailsPanel({
 
   // Test email
   const [testTo, setTestTo] = useState("");
-  const [testSubject, setTestSubject] = useState("Test email from Cognix Cloud");
-  const [testBody, setTestBody] = useState("Your Cognix Cloud Email integration is connected and ready.");
+  const [testSubject, setTestSubject] = useState("Test email from Curator Cloud");
+  const [testBody, setTestBody] = useState("Your Curator Cloud Email integration is connected and ready.");
 
   // Audiences / Contacts / Broadcasts / Webhooks
   const [audienceName, setAudienceName] = useState("");
@@ -232,7 +232,7 @@ export function CloudEmailsPanel({
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="cloud-emails-heading" className="text-lg font-semibold tracking-tight text-white">
-            Cognix Cloud Emails
+            Curator Cloud Emails
           </h2>
           <p className="mt-1 text-[13px] text-white/55">
             Connect your email API key to manage sending domains, transactional emails, audiences, broadcasts, and webhooks.
@@ -277,7 +277,7 @@ export function CloudEmailsPanel({
             <div>
               <h3 className="text-[14px] font-medium text-white">Connect your Email API key</h3>
               <p className="text-[12px] text-white/50">
-                Enter a full-access email API key so Cognix Cloud can manage sending domains, webhooks, audiences, and delivery logs.
+                Enter a full-access email API key so Curator Cloud can manage sending domains, webhooks, audiences, and delivery logs.
               </p>
             </div>
           </div>
@@ -349,7 +349,7 @@ export function CloudEmailsPanel({
               </button>
               <button
                 type="button"
-                onClick={() => onAskAgent("Wire Cognix Cloud transactional emails in lib/email.ts for account notifications and updates")}
+                onClick={() => onAskAgent("Wire Curator Cloud transactional emails in lib/email.ts for account notifications and updates")}
                 className={btnPrimary}
               >
                 <Sparkles className="size-3.5" aria-hidden="true" /> Add email flows with AI

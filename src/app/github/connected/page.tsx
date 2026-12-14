@@ -3,7 +3,7 @@ import { GitHubResultActions } from "@/components/github-result-actions";
 import { GitHubMark } from "@/components/github-mark";
 import { safeReturnPath } from "@/lib/github/oauth";
 
-export const metadata: Metadata = { title: "GitHub · Cognix", robots: { index: false } };
+export const metadata: Metadata = { title: "GitHub · Curator", robots: { index: false } };
 
 type Props = { searchParams: Promise<{ result?: string; returnTo?: string }> };
 
@@ -11,12 +11,12 @@ const RESULTS: Record<string, { tone: "success" | "neutral" | "error"; title: st
   connected: {
     tone: "success",
     title: "GitHub connected",
-    body: "Cognix can now save your projects to GitHub. Choose a repository in Git Control.",
+    body: "Curator can now save your projects to GitHub. Choose a repository in Git Control.",
   },
   installed: {
     tone: "success",
-    title: "Cognix is installed on GitHub",
-    body: "Your GitHub account is connected and Cognix can reach the repositories you chose.",
+    title: "Curator is installed on GitHub",
+    body: "Your GitHub account is connected and Curator can reach the repositories you chose.",
   },
   cancelled: {
     tone: "neutral",
@@ -26,12 +26,12 @@ const RESULTS: Record<string, { tone: "success" | "neutral" | "error"; title: st
   denied: {
     tone: "error",
     title: "GitHub didn't grant access",
-    body: "Cognix needs access to your repositories to commit code. Connect again and approve the requested access.",
+    body: "Curator needs access to your repositories to commit code. Connect again and approve the requested access.",
   },
   not_configured: {
     tone: "error",
     title: "GitHub isn't set up yet",
-    body: "This Cognix server is missing its GitHub settings. Ask the person running Cognix to add them.",
+    body: "This Curator server is missing its GitHub settings. Ask the person running Curator to add them.",
   },
   error: {
     tone: "error",

@@ -371,6 +371,10 @@ export function assertBuildModeCommandAllowed(command: string, cloudEnabled: boo
     const segment = stripLeadingEnvAndCd(rawSegment);
     if (!segment) continue;
 
+    if (/\bdrizzle-kit(?:@[^\s]+)?\s+push\b.*--force\b|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?db:push\b/i.test(segment)) {
+      throw new Error("Forced or unreviewed schema pushes are disabled. Generate and review migration SQL before applying it.");
+    }
+
     // Always permit cleanup / package removal commands so legacy disallowed packages or files can be removed.
     if (/^(?:(?:npm|pnpm|yarn|bun)\s+(?:uninstall|remove|rm|un)\b|rm\b)/i.test(segment)) {
       continue;

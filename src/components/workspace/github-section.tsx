@@ -24,7 +24,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
       headers: init?.body ? { "Content-Type": "application/json" } : undefined,
     });
   } catch {
-    throw Object.assign(new Error("Cognix couldn't reach the server. Check your connection and try again."), { code: "network" });
+    throw Object.assign(new Error("Curator couldn't reach the server. Check your connection and try again."), { code: "network" });
   }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(payload.error ?? "Something went wrong. Try again."), { code: payload.code as string | undefined });
@@ -72,7 +72,7 @@ export function GitHubSection({
   const [accessVersion, setAccessVersion] = useState(0);
   const bumpAccess = useCallback(() => setAccessVersion((current) => current + 1), []);
 
-  // Reads Cognix's own database (not GitHub), so it's cheap. The saved status shows meanwhile.
+  // Reads Curator's own database (not GitHub), so it's cheap. The saved status shows meanwhile.
   useEffect(() => {
     let cancelled = false;
     api<Status>(`/api/projects/${projectId}/github`)
@@ -97,7 +97,7 @@ export function GitHubSection({
   }, [unlinked, onSync]);
 
   async function disconnect() {
-    if (!window.confirm("Disconnect GitHub? Cognix revokes its access on GitHub. Your repositories and commits stay, but Cognix can't commit until you reconnect.")) return;
+    if (!window.confirm("Disconnect GitHub? Curator revokes its access on GitHub. Your repositories and commits stay, but Curator can't commit until you reconnect.")) return;
     try {
       await api(`/api/github/connection`, { method: "DELETE" });
       toast.success("GitHub disconnected.");
@@ -144,15 +144,15 @@ export function GitHubSection({
           </p>
         ) : !status.configured ? (
           <p className="text-[13px] leading-5 text-white/55">
-            GitHub isn&apos;t set up on this Cognix server yet. The server needs <code className="font-mono text-white/75">GITHUB_CLIENT_ID</code>,{" "}
+            GitHub isn&apos;t set up on this Curator server yet. The server needs <code className="font-mono text-white/75">GITHUB_CLIENT_ID</code>,{" "}
             <code className="font-mono text-white/75">GITHUB_CLIENT_SECRET</code>, <code className="font-mono text-white/75">APP_BASE_URL</code>, and{" "}
             <code className="font-mono text-white/75">COGNIX_SECRETS_KEY</code>.
           </p>
         ) : !status.connection ? (
           <div>
             <p className="max-w-md text-[13px] leading-5 text-white/55">
-              Connect GitHub to save this project to a repository. Cognix commits after each successful build, and you can commit any time.
-              Your GitHub token stays encrypted on Cognix&apos;s server and is never shared with your app&apos;s sandbox.
+              Connect GitHub to save this project to a repository. Curator commits after each successful build, and you can commit any time.
+              Your GitHub token stays encrypted on Curator&apos;s server and is never shared with your app&apos;s sandbox.
             </p>
             <a href={`/api/github/connect?returnTo=${encodeURIComponent(returnTo)}`} className={cn(primary, "mt-4")}>
               <GitHubMark className="size-4" aria-hidden="true" /> Connect GitHub
@@ -239,7 +239,7 @@ function LinkRepository({
       });
       if (payload.initialPush?.status === "committed") toast.success(`Linked ${payload.repository.fullName} and pushed the project.`);
       else if (payload.initialPush?.status === "error") toast.error(`Linked ${payload.repository.fullName}, but the first push failed: ${payload.initialPush.error}`);
-      else if (payload.initialPush?.status === "diverged") toast.message(`Linked ${payload.repository.fullName}. It already had code, so Cognix pushed to cognix-sync.`);
+      else if (payload.initialPush?.status === "diverged") toast.message(`Linked ${payload.repository.fullName}. It already had code, so Curator pushed to cognix-sync.`);
       else toast.success(`Linked ${payload.repository.fullName}.`);
       onLinked(payload.repository);
     } catch (submitError) {
@@ -350,7 +350,7 @@ function LinkRepository({
             )}
           </div>
           <p className="mt-2 text-[11.5px] leading-5 text-white/40">
-            Cognix commits the project&apos;s files on top of the repository&apos;s current branch. Files Cognix didn&apos;t create, like a README
+            Curator commits the project&apos;s files on top of the repository&apos;s current branch. Files Curator didn&apos;t create, like a README
             or CI config, are left alone. History is never rewritten.
           </p>
         </div>
@@ -392,7 +392,7 @@ function AppAccessActions({ onReconnect }: { onReconnect: () => void }) {
 type RepositoryAccess = { kind: "github_app" | "oauth_app"; manageUrl: string; selection: "all" | "selected" | null; account: string | null };
 
 /**
- * Shows which repositories Cognix can reach and links to GitHub's page for changing it.
+ * Shows which repositories Curator can reach and links to GitHub's page for changing it.
  * GitHub only allows that change on github.com, so this opens it and refreshes when the user comes back.
  */
 function RepositoryAccessControl({ onChanged }: { onChanged: () => void }) {
@@ -459,7 +459,7 @@ function RepositoryAccessControl({ onChanged }: { onChanged: () => void }) {
           ? "Only selected repositories"
           : "Not installed on your account";
   const warn = access.kind === "github_app" && access.selection !== "all";
-  // The install flow runs through Cognix and returns here, so it stays in this tab.
+  // The install flow runs through Curator and returns here, so it stays in this tab.
   const internal = access.manageUrl.startsWith("/");
   const href = internal ? `${access.manageUrl}&returnTo=${encodeURIComponent(window.location.pathname + "?tab=git")}` : access.manageUrl;
 
@@ -478,7 +478,7 @@ function RepositoryAccessControl({ onChanged }: { onChanged: () => void }) {
       {warn ? (
         <span className="basis-full text-[11.5px] leading-5 text-white/40">
           {access.selection === "selected"
-            ? "Cognix can only use the repositories you picked, and can't create new ones. Choose All repositories to let Cognix create them."
+            ? "Curator can only use the repositories you picked, and can't create new ones. Choose All repositories to let Curator create them."
             : "This GitHub App is authorized but not installed, so it can't reach any repository. Select Install to add it to your account."}
         </span>
       ) : null}

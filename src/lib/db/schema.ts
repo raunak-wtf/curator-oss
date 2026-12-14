@@ -325,6 +325,22 @@ export const agentRuns = pgTable(
   ],
 );
 
+export const agentCheckpoints = pgTable("agent_checkpoints", {
+  runId: uuid("run_id").primaryKey().references(() => agentRuns.id, { onDelete: "cascade" }),
+  attempt: integer("attempt").notNull(),
+  phase: text("phase").notNull(),
+  payload: text("payload"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const pendingCreditSettlements = pgTable("pending_credit_settlements", {
+  id: uuid("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+  payload: jsonb("payload").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, table => [index("pending_credit_oldest").on(table.updatedAt)]);
+
 /** Append-only, replayable NDJSON stream for a durable agent run. */
 export const agentRunEvents = pgTable(
   "agent_run_events",

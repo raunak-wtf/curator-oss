@@ -1,3 +1,4 @@
+import { browserProbe, parseBrowserProbe } from "./browser-probe";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import path from "node:path";
@@ -272,7 +273,7 @@ export const agentTools = [
     type: "function" as const,
     function: {
       name: "inspect_preview",
-      description: "Probe one or more routes on the running app and return HTTP status, headers, and a short response-body excerpt.",
+      description: "Probe one or more routes on the running app and return HTTP excerpts. When Playwright is installed, check the first successful HTML route at three widths. Report unavailable browser checks explicitly.",
       parameters: {
         type: "object",
         properties: {
@@ -482,6 +483,7 @@ export function applyExactEdit(content: string, oldText: string, newText: string
 }
 
 export type ToolExecution = {
+  browserVerified?: boolean;
   output: string;
   summary: string;
   changedPaths?: string[];
@@ -1113,6 +1115,7 @@ export async function executeAgentTool(
       })
       .parse(rawInput);
     const results = [];
+    let htmlRoute: string | undefined;
     for (const route of input.routes) {
       const response = await sandbox.process.executeCommand(
         `curl -sS -i --max-time 12 ${shellQuote(`http://127.0.0.1:${input.port}${route}`)}`,
@@ -1120,15 +1123,29 @@ export async function executeAgentTool(
         undefined,
         15,
       );
+      if (response.exitCode === 0
+        && /^HTTP\/\S+ 2\d\d/.test(response.result)
+        && /^content-type:\s*text\/html/im.test(response.result.split(/\r?\n\r?\n/)[0])) {
+        htmlRoute ??= route;
+      }
       results.push({
         route,
         exitCode: response.exitCode,
         response: response.result.slice(0, 20_000),
       });
     }
+    const probe = htmlRoute ? await sandbox.process.executeCommand(
+      "timeout 28s node -e " + shellQuote(browserProbe) + " " + shellQuote("http://127.0.0.1:" + input.port + htmlRoute),
+      root, undefined, 32,
+    ).catch(() => null) : null;
+    const report = probe?.exitCode === 0 ? parseBrowserProbe(probe.result) : null;
     return {
-      output: JSON.stringify(results),
-      summary: `Inspected ${results.length} preview ${results.length === 1 ? "route" : "routes"}`,
+      browserVerified: report?.clean === true,
+      output: JSON.stringify({
+        browser: report ? { route: htmlRoute, ...report } : "HTTP only. Browser unavailable or navigation failed. Disclose unverified rendering.",
+        results,
+      }),
+      summary: report ? (report.clean ? "Browser checks passed at three widths" : "Browser checks found preview issues") : "Checked preview via HTTP only",
     };
   }
 

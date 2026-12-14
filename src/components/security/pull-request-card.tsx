@@ -102,7 +102,7 @@ export function PullRequestCard({
             <GitPullRequest className="size-4 text-white/60" aria-hidden="true" /> Open a pull request?
           </p>
           <p className="mt-1 text-[12px] leading-5 text-white/50">
-            Cognix commits the changes to a new branch{repository ? ` in ${repository}` : ""} and opens a pull request
+            Curator commits the changes to a new branch{repository ? ` in ${repository}` : ""} and opens a pull request
             {baseBranch ? <> into <code className="font-mono text-white/70">{baseBranch}</code></> : null}, as you. Edit anything first.
           </p>
         </div>

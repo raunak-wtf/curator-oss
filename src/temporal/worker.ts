@@ -1,3 +1,4 @@
+import { reconcilePendingSettlements } from "@/lib/store";
 import { fileURLToPath } from "node:url";
 import { NativeConnection, Runtime, Worker } from "@temporalio/worker";
 import * as activities from "@/lib/temporal/activities";
@@ -28,10 +29,25 @@ async function main() {
     maxConcurrentActivityTaskExecutions: Number(process.env.TEMPORAL_MAX_CONCURRENT_PUBLISH_JOBS || 2),
   });
 
+  let reconciling = false;
+  async function reconcile() {
+    if (reconciling) return;
+    reconciling = true;
+    try {
+      await reconcilePendingSettlements();
+    } catch {
+      console.error("agent.settlement_sweep_failed");
+    } finally {
+      reconciling = false;
+    }
+  }
+  void reconcile();
+  const sweep = setInterval(() => void reconcile(), 60_000);
   console.log(`Cognix Temporal workers listening on ${config.agentTaskQueue} and ${config.publishTaskQueue}`);
   try {
     await Promise.all([agentWorker.run(), publishWorker.run()]);
   } finally {
+    clearInterval(sweep);
     await connection.close();
   }
 }

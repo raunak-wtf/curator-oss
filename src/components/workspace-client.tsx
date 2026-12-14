@@ -153,12 +153,12 @@ type WorkspaceClientProps = {
 
 const GITHUB_RESULT_MESSAGES: Record<string, { kind: "success" | "error" | "message"; text: string }> = {
   connected: { kind: "success", text: "GitHub connected. Choose a repository for this project." },
-  installed: { kind: "success", text: "Cognix is installed on your GitHub account. Choose a repository for this project." },
+  installed: { kind: "success", text: "Curator is installed on your GitHub account. Choose a repository for this project." },
   cancelled: { kind: "message", text: "GitHub connection cancelled." },
   denied: { kind: "error", text: "GitHub didn't grant repository access. Connect again and approve the requested access." },
   error: { kind: "error", text: "GitHub couldn't be connected. Try connecting again." },
-  not_configured: { kind: "error", text: "GitHub isn't set up on this Cognix server yet." },
-  unavailable: { kind: "error", text: "Cognix couldn't reach GitHub. Try connecting again." },
+  not_configured: { kind: "error", text: "GitHub isn't set up on this Curator server yet." },
+  unavailable: { kind: "error", text: "Curator couldn't reach GitHub. Try connecting again." },
 };
 
 const suggestions = ["Add a dashboard", "Create a settings page", "Improve mobile layout"];
@@ -317,7 +317,7 @@ function GitHubCommitNote({ info, onOpen }: { info: unknown; onOpen: () => void 
   if (value.status === "diverged" && typeof value.url === "string") {
     return (
       <p className="mt-2.5 text-[11px] leading-5 text-amber-200/90">
-        GitHub had changes too, so Cognix pushed to{" "}
+        GitHub had changes too, so Curator pushed to{" "}
         <a href={value.url} target="_blank" rel="noreferrer" className="font-mono text-white/80 hover:text-white">
           {value.branch ?? "cognix-sync"}
         </a>
@@ -409,16 +409,16 @@ function PreviewDeviceIcon({ device }: { device: PreviewDevice }) {
 function assistantContent(message: Message) {
   if (message.metadata.error !== true) return message.content;
   if (/controller is already closed/i.test(message.content)) {
-    return "## Build interrupted\n\nThe browser refreshed while Cognix was responding. Your saved files were not removed; send the next instruction to continue.";
+    return "## Build interrupted\n\nThe browser refreshed while Curator was responding. Your saved files were not removed; send the next instruction to continue.";
   }
   if (/reached its tool limit|execution budget/i.test(message.content)) {
     return "## Build checkpoint saved\n\nCognix saved the files completed so far. Continue the build to inspect the existing app, finish the remaining work, and repair the preview without starting over.";
   }
   if (/development server did not start|missingDependency|trying to use TypeScript/i.test(message.content)) {
-    return "## Preview needs repair\n\nThe generated development server could not start, but the project files were saved. Ask Cognix to **repair the preview** and it will inspect the current app and continue from those files.";
+    return "## Preview needs repair\n\nThe generated development server could not start, but the project files were saved. Ask Curator to **repair the preview** and it will inspect the current app and continue from those files.";
   }
   if (message.content.length > 1_200) {
-    return "## Build paused\n\nThe generated app returned a long server error. Your files were saved; ask Cognix to inspect the preview logs and repair the existing app.";
+    return "## Build paused\n\nThe generated app returned a long server error. Your files were saved; ask Curator to inspect the preview logs and repair the existing app.";
   }
   return message.content;
 }
@@ -1172,7 +1172,7 @@ export function WorkspaceClient({
                   : event.name === "read_design_guide"
                     ? "Reading design guide"
                     : event.name === "request_cognix_cloud"
-                      ? "Cognix Cloud"
+                      ? "Curator Cloud"
                       : event.name === "read_preview_console"
                         ? "Reading preview console"
                         : event.name.replaceAll("_", " ");
@@ -1527,7 +1527,7 @@ export function WorkspaceClient({
       } catch (error) {
         const rawMessage = error instanceof Error ? error.message : "";
         const message = /failed to fetch|network|load failed|quic|aborted/i.test(rawMessage)
-          ? "The live build connection dropped while Cognix was working. Your sandbox may still be saving changes; wait a moment, refresh the project, then continue the build."
+          ? "The live build connection dropped while Curator was working. Your sandbox may still be saving changes; wait a moment, refresh the project, then continue the build."
           : rawMessage || "The build paused. Try again.";
         setProject((current) => ({ ...current, status: "error" }));
         toast.error(message);
@@ -1566,7 +1566,7 @@ export function WorkspaceClient({
         if (controller.signal.aborted) return;
         const rawMessage = error instanceof Error ? error.message : "";
         const message = /failed to fetch|network|load failed|quic|aborted/i.test(rawMessage)
-          ? "The live build connection dropped while Cognix was working. Refresh the project to reconnect again."
+          ? "The live build connection dropped while Curator was working. Refresh the project to reconnect again."
           : rawMessage || "The running build could not be reconnected.";
         setProject((current) => ({ ...current, status: "error" }));
         toast.error(message);
@@ -1869,7 +1869,7 @@ export function WorkspaceClient({
     openTab("git");
   }
 
-  /** Turns Cognix Cloud on or off for the project. Returns whether the change was saved. */
+  /** Turns Curator Cloud on or off for the project. Returns whether the change was saved. */
   async function changeCloudEnabled(enabled: boolean, features: CloudFeature[], successMessage?: string) {
     if (cloudBusy) return false;
     setCloudBusy(true);
@@ -1880,13 +1880,16 @@ export function WorkspaceClient({
         body: JSON.stringify({ enabled, features }),
       });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload.error ?? "Could not update Cognix Cloud. Try again.");
+      if (!response.ok) throw new Error(payload.error ?? "Could not update Curator Cloud. Try again.");
       setCloudEnabled(payload.enabled === true);
+      if (payload.setupSucceeded === false) {
+        throw new Error(payload.warning ?? "Cloud setup failed. Check the service settings and retry.");
+      }
       if (typeof payload.warning === "string") toast.message(payload.warning);
-      else toast.success(successMessage ?? (enabled ? "Cognix Cloud is on." : "Cognix Cloud is off."));
+      else toast.success(successMessage ?? (enabled ? "Curator Cloud is on." : "Curator Cloud is off."));
       return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Could not update Cognix Cloud. Try again.";
+      const message = error instanceof Error ? error.message : "Could not update Curator Cloud. Try again.";
       toast.error(message);
       setCloudRequestError(message);
       return false;
@@ -1897,7 +1900,7 @@ export function WorkspaceClient({
 
   async function answerCloudRequest(enable: boolean, features: CloudFeature[]) {
     setCloudRequestError(null);
-    if (enable && !(await changeCloudEnabled(true, features, "Cognix Cloud is on — continuing your build…"))) return;
+    if (enable && !(await changeCloudEnabled(true, features, "Curator Cloud is on — continuing your build…"))) return;
     setChatMode("build");
     void submitPrompt(enable ? approvedCloudPrompt(features) : CLOUD_DECLINED_PROMPT, [], [], "build", { preserveComposer: true });
   }
@@ -1905,7 +1908,7 @@ export function WorkspaceClient({
   /** Resume a build when the owner selects a service or answers an outstanding request. */
   async function handlePanelCloudToggle(enabled: boolean, feature?: CloudFeature) {
     if (enabled && isBuilding) {
-      toast.message("Wait for the current build to finish before turning on Cognix Cloud.");
+      toast.message("Wait for the current build to finish before turning on Curator Cloud.");
       return;
     }
     setCloudRequestError(null);
@@ -2125,7 +2128,7 @@ export function WorkspaceClient({
                   <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
                     <MessageSquare className="size-5 text-white/30" aria-hidden="true" />
                     <p className="text-[13px] font-medium text-white/75">No messages yet</p>
-                    <p className="max-w-xs text-[12px] leading-5 text-white/45">{security ? "Prompt the security agent to review, explain, or fix this repository." : "Describe what to build below. Cognix will write the code and show it in the preview."}</p>
+                    <p className="max-w-xs text-[12px] leading-5 text-white/45">{security ? "Prompt the security agent to review, explain, or fix this repository." : "Describe what to build below. Curator will write the code and show it in the preview."}</p>
                   </div>
                 ) : null}
                 {messages.map((message, messageIndex) => {
@@ -2513,7 +2516,7 @@ export function WorkspaceClient({
                 {/* Security mode drops this footer row once the chat has started; the composer stands on its own. */}
                 {security ? null : (
                 <div className="flex items-center justify-between gap-3 px-4 py-2 text-[12px] text-white/45">
-                  <span className="truncate">Cognix can make mistakes. Check important info.</span>
+                  <span className="truncate">Curator can make mistakes. Check important info.</span>
                   <div className="hidden shrink-0 items-center gap-3 sm:flex">
                     <button type="button" onClick={skillCommands.openMenu} className="rounded px-0.5 transition-colors hover:text-white/75" aria-label="Show skills and slash commands">
                       <kbd className="font-sans font-semibold text-white/70">/</kbd> skills

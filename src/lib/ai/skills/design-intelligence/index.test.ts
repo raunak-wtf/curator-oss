@@ -47,7 +47,7 @@ const imageAttachment: Attachment = {
 };
 
 describe("design intelligence guide registry", () => {
-  it("provides all 10 internal design playbooks without external harness leaks", () => {
+  it("provides all 11 internal design playbooks without external harness leaks", () => {
     expect(DESIGN_GUIDE_TOPICS).toEqual([
       "core",
       "art-direction",
@@ -59,6 +59,7 @@ describe("design intelligence guide registry", () => {
       "design-critique",
       "distinctive-identity",
       "direction-exploration",
+      "component-motion",
     ]);
 
     for (const topic of DESIGN_GUIDE_TOPICS) {
@@ -99,6 +100,11 @@ describe("design intelligence guide registry", () => {
     expect(DESIGN_GUIDES["direction-exploration"]).toContain("Independent review before delivery");
     expect(DESIGN_GUIDES["direction-exploration"]).toContain("UX walkthrough");
     expect(DESIGN_GUIDES["direction-exploration"]).toContain("Honest capability boundaries");
+
+    expect(DESIGN_GUIDES["component-motion"]).toContain("prefers-reduced-motion");
+    expect(DESIGN_GUIDES["component-motion"]).toContain("hover and keyboard focus");
+    expect(DESIGN_GUIDES["component-motion"]).toContain("native horizontal scroll");
+    expect(DESIGN_GUIDES["component-motion"]).toContain("120–240 ms");
   });
 
   it("exposes the read_design_guide tool for every topic even when Cognix Cloud is off", () => {
@@ -207,6 +213,7 @@ describe("automatic activation across prompt modes", () => {
     expect(planPrompt).toContain("design-critique");
     expect(planPrompt).toContain("distinctive-identity");
     expect(planPrompt).toContain("direction-exploration");
+    expect(planPrompt).toContain("component-motion");
     expect(planDesignIntelligenceContext({ hasImageAttachments: false })).not.toContain("Visual image attachments are present");
 
     const securityPrompt = buildSecurityPrompt({ ...buildProject, mode: "security" }, "/home/daytona/app");
@@ -215,6 +222,7 @@ describe("automatic activation across prompt modes", () => {
     expect(securityPrompt).not.toContain("design-to-code-dispatch-and-forensics");
     expect(securityPrompt).not.toContain("visual-north-star-and-direction-exploration");
     expect(securityPrompt).not.toContain("read_design_guide");
+    expect(securityPrompt).not.toContain("component-motion");
   });
 
   it("keeps user-requested skills composed alongside the built-in system", () => {

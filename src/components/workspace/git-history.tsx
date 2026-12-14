@@ -116,7 +116,7 @@ export function GitHistory({
           </h3>
           <p className="mt-1 text-[12.5px] text-white/45">
             {sync.linked
-              ? "Cognix checkpoints and GitHub commits from both sides of the sync."
+              ? "Curator checkpoints and GitHub commits from both sides of the sync."
               : "Every build that changes files. Review its diff or restore the files to before it ran."}
           </p>
         </div>
@@ -156,7 +156,7 @@ export function GitHistory({
       {pendingCount > 0 ? (
         <p className="mt-3 flex items-center gap-2 rounded-lg bg-sky-400/[0.06] px-3 py-2 text-[12px] text-sky-200/90">
           <CloudUpload className="size-3.5 shrink-0" aria-hidden="true" />
-          {pendingCount} {pendingCount === 1 ? "checkpoint is" : "checkpoints are"} saved in Cognix and waiting to push to GitHub.
+          {pendingCount} {pendingCount === 1 ? "checkpoint is" : "checkpoints are"} saved in Curator and waiting to push to GitHub.
         </p>
       ) : null}
 
@@ -306,10 +306,10 @@ function CommitRow({ commit, relativeNow }: { commit: RepositoryCommit; relative
               commit.source === "cognix" ? "bg-violet-400/10 text-violet-200" : "bg-white/[0.07] text-white/60",
             )}
           >
-            {commit.source === "cognix" ? "From Cognix" : "From GitHub"}
+            {commit.source === "cognix" ? "From Curator" : "From GitHub"}
           </span>
           {commit.source === "github" && !commit.inCognix ? (
-            <span className="shrink-0 rounded-full bg-sky-400/10 px-1.5 py-px text-[10.5px] font-medium text-sky-300">Not in Cognix yet</span>
+            <span className="shrink-0 rounded-full bg-sky-400/10 px-1.5 py-px text-[10.5px] font-medium text-sky-300">Not in Curator yet</span>
           ) : null}
         </p>
         <p className="mt-0.5 text-[11.5px] tabular-nums text-white/40">

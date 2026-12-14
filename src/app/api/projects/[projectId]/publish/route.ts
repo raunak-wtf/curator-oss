@@ -61,7 +61,7 @@ function startPublishJob(project: Project, slug: string) {
   const previousPublishSlug = project.publishSlug;
   const previousPublishedAt = project.publishedAt;
 
-  void deployPublishedApp(project)
+  void deployPublishedApp(project, slug)
     .then(async () => {
       await updateProject(project.id, project.ownerId, {
         publishSlug: slug,

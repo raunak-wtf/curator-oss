@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS "agent_checkpoints" ("run_id" uuid PRIMARY KEY REFERENCES "agent_runs"("id") ON DELETE CASCADE, "attempt" integer NOT NULL, "phase" text NOT NULL, "payload" text, "updated_at" timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS "pending_credit_settlements" ("id" uuid PRIMARY KEY, "user_id" text NOT NULL REFERENCES "users"("id") ON DELETE CASCADE, "project_id" uuid REFERENCES "projects"("id") ON DELETE SET NULL, "payload" jsonb NOT NULL, "updated_at" timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS "pending_credit_oldest" ON "pending_credit_settlements" ("updated_at");

@@ -27,10 +27,11 @@ export type FrontendDesignBlueprint = {
   typography: string;
   requiredStates: string;
   responsiveIntent: string;
+  interactionIntent: string;
   guideTopics: readonly string[];
 };
 
-const FRONTEND_TERMS = /\b(?:app|application|website|site|page|screen|frontend|front-end|ui|ux|dashboard|landing|homepage|home page|portfolio|store|shop|checkout|editor|inbox|chat|notes|calendar|settings|profile|navigation|navbar|sidebar|form|button|card|table|modal|responsive|mobile|tablet|desktop|theme|style|layout|component|visual|design)\b/i;
+const FRONTEND_TERMS = /\b(?:app|application|website|site|page|screen|frontend|front-end|ui|ux|dashboard|landing|homepage|home page|portfolio|store|shop|checkout|editor|inbox|chat|notes|calendar|settings|profile|navigation|navbar|sidebar|form|button|card|table|modal|responsive|mobile|tablet|desktop|theme|style|layout|component|visual|design|animation|animations|animate|motion|transition|transitions|hover)\b/i;
 const BACKEND_ONLY_TERMS = /\b(?:api|webhook|cron|migration|database|schema|query|server action|backend|worker|queue|cache|authentication middleware|rate limit)\b/i;
 const LIGHTWEIGHT_TERMS = /\b(?:copy|label|wording|typo|color|colour|font size|spacing|padding|margin|icon|alignment|border|radius)\b/i;
 const DEEP_TERMS = /\b(?:build|create|make|redesign|rebuild|recreate|landing|homepage|dashboard|portfolio|store|shop|application|website|design system|screenshot|mockup|reference|responsive)\b/i;
@@ -138,6 +139,11 @@ export function createFrontendDesignBlueprint(input: {
     ? ["core", "reference-forensics", "typography-and-fonts", "verification"]
     : ["core", "art-direction", "interface-craft", "design-critique", "verification"];
 
+  const guideTopics = depth === "deep" ? deepTopics : ["interface-craft", "verification"];
+  if (depth === "deep" || /\b(?:animat\w*|motion|transition\w*|hover|gallery|carousel|obsidian\w*)\b/i.test(input.prompt)) {
+    guideTopics.push("component-motion");
+  }
+
   return {
     depth,
     surface,
@@ -146,7 +152,10 @@ export function createFrontendDesignBlueprint(input: {
     composition: compositionForSurface(surface),
     requiredStates: "Implement real loading, empty, error-with-recovery, success, disabled, hover, pressed, and focus-visible states where the flow needs them.",
     responsiveIntent: "Compose deliberately at 390px, 768px, and 1440px: preserve priority, change navigation and density intentionally, and prevent overflow instead of only stacking columns.",
-    guideTopics: depth === "deep" ? deepTopics : ["interface-craft", "verification"],
+    interactionIntent: surface === "workspace"
+      ? "Keep work immediately usable. Use compact hover, focus, selection, and pending feedback with reduced-motion support."
+      : "Choose one purposeful signature interaction, supported by 120-240 ms transform/opacity feedback, keyboard parity, and reduced-motion support.",
+    guideTopics,
   };
 }
 
@@ -161,6 +170,7 @@ export function renderFrontendDesignBlueprint(blueprint: FrontendDesignBlueprint
     `Typography: ${blueprint.typography}`,
     `States: ${blueprint.requiredStates}`,
     `Responsive: ${blueprint.responsiveIntent}`,
+    `Interaction: ${blueprint.interactionIntent}`,
     `Relevant internal guides: ${blueprint.guideTopics.join(", ")}. Read only the guides needed for this task.`,
     "Treat this as a starting constraint inferred from the request, not a replacement for explicit user direction, supplied references, brand assets, or an existing project's verified design system.",
     "</frontend_design_blueprint>",

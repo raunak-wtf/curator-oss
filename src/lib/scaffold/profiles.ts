@@ -541,18 +541,7 @@ export const auth = betterAuth({
     autoSignIn: true,
     requireEmailVerification: false,
   },
-  trustedOrigins: (request) => {
-    const origins = new Set<string>(["http://localhost:3000"]);
-    if (process.env.BETTER_AUTH_URL) origins.add(process.env.BETTER_AUTH_URL);
-    const originHeader = request?.headers.get("origin");
-    if (originHeader) origins.add(originHeader);
-    const forwardedHost = request?.headers.get("x-forwarded-host") || request?.headers.get("host");
-    if (forwardedHost) {
-      const proto = request?.headers.get("x-forwarded-proto") || (isHostedHttps ? "https" : "http");
-      origins.add(\`\${proto}://\${forwardedHost}\`);
-    }
-    return [...origins];
-  },
+  trustedOrigins: (process.env.COGNIX_AUTH_ORIGINS || (isHostedHttps ? "" : "http://localhost:3000,http://127.0.0.1:3000")).split(",").filter(Boolean),
   advanced: isHostedHttps
     ? {
         useSecureCookies: true,
@@ -1009,7 +998,7 @@ export const PROFILE_OVERLAYS: Record<ScaffoldProfile, ProfileOverlayDefinition>
     },
     scripts: {
       "db:generate": "drizzle-kit generate",
-      "db:push": "drizzle-kit push --force",
+      "db:migrate": "drizzle-kit migrate",
     },
     files: [
       { path: "src/lib/db.ts", content: DB_CLIENT_TS },

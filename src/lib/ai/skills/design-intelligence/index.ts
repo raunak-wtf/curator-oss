@@ -17,6 +17,7 @@ import { themeFactorySkillSection } from "../theme-factory";
  *   - theme-factory/      theme-token curation (Anthropic skills)
  *   - oil-ui/             direction exploration, honest comparison, fresh-eyes review (oil-oil/oil-ui, MIT)
  *
+ * ObsidianUI-inspired component and motion patterns are served by component-motion.
  * Deep playbooks load on demand through `read_design_guide` (registry in ./guides) so only a
  * compact always-on layer rides in every model call. Never exposed as user slash-skills.
  */
@@ -45,7 +46,7 @@ Cognix's native design system is always active in Build mode. It engages automat
 
 ### Playbook routing (\`read_design_guide\`; never exposed to users)
 
-\`core\` any nontrivial UI build · \`reference-forensics\` + \`typography-and-fonts\` attached screenshots and site recreations · \`art-direction\` + \`distinctive-identity\` new apps, redesigns, themes · \`direction-exploration\` direction comparison and deep review rounds · \`interface-craft\` nontrivial components, states, dark mode · \`motion\` animation · \`design-critique\` critique and refinement passes · \`verification\` final QA.
+\`core\` any nontrivial UI build · \`reference-forensics\` + \`typography-and-fonts\` attached screenshots and site recreations · \`art-direction\` + \`distinctive-identity\` new apps, redesigns, themes · \`direction-exploration\` direction comparison and deep review rounds · \`interface-craft\` nontrivial components, states, dark mode · \`motion\` animation · \`component-motion\` polished components, interactive galleries, hover/focus treatments, and ObsidianUI-inspired motion · \`design-critique\` critique and refinement passes · \`verification\` final QA.
 
 ${tasteSkillSection()}
 
@@ -71,7 +72,7 @@ export function planDesignIntelligenceContext(options: { hasImageAttachments?: b
 
 - Design plans automatically follow Cognix's native design intelligence system: classify the surface (marketing page vs. app screen) and business kind, plan content-first with real copy and claims, lock a domain-appropriate semantic color token palette (tinted neutrals + one clear accent + status/focus roles), a purposeful typography pairing (max 2 open-licensed families + optional mono, Geist superfamily fallback), lightest-sufficient surface hierarchy (whitespace → divider → tonal well → card), responsive recomposition across 390px / 768px / 1440px, strict **SVG-only iconography with zero emojis**, and purposeful \`< 300ms\` compositor-only motion.
 - Plans must preserve an existing project's established design system and extend its tokens rather than replacing them, and should include a critique step (what to verify visually once built) proportionate to the change.
-- You may call \`read_design_guide\` (\`core\`, \`art-direction\`, \`reference-forensics\`, \`typography-and-fonts\`, \`interface-craft\`, \`motion\`, \`design-critique\`, \`distinctive-identity\`, \`direction-exploration\`, \`verification\`) in Plan mode to align design details before writing the plan.${imageNote}
+- You may call \`read_design_guide\` (\`core\`, \`art-direction\`, \`reference-forensics\`, \`typography-and-fonts\`, \`interface-craft\`, \`motion\`, \`design-critique\`, \`distinctive-identity\`, \`direction-exploration\`, \`component-motion\`, \`verification\`) in Plan mode to align design details before writing the plan.${imageNote}
 
 `;
 }

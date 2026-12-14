@@ -32,6 +32,7 @@ const {
   listAgentRunEvents,
   listUserCreditUsage,
   recordCreditUsage,
+  releaseRunHold,
   requestAgentRunCancellation,
   updateAgentRun,
 } = await import("@/lib/store");
@@ -93,6 +94,17 @@ describe("durable agent run store", () => {
     await expect(requestAgentRunCancellation(run.id, viewer.id)).resolves.toMatchObject({
       status: "cancel_requested",
     });
+  });
+
+  it("releases a reservation only once on duplicate delivery", async () => {
+    const project = await createProject(viewer, "Test refund");
+    const run = { id: crypto.randomUUID(), ownerId: viewer.id, projectId: project.id,
+      mode: "build" as const, reservedCreditsHundredths: 50 };
+    const before = memory.subscriptions?.find(item => item.userId === viewer.id)?.creditsBalanceHundredths ?? 0;
+    await releaseRunHold(run);
+    await releaseRunHold(run);
+    expect(memory.subscriptions?.find(item => item.userId === viewer.id)?.creditsBalanceHundredths).toBe(before + 50);
+    expect(await listUserCreditUsage(viewer.id)).toHaveLength(1);
   });
 
   it("settles replayed credit usage only once", async () => {

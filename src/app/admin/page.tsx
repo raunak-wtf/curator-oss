@@ -35,7 +35,7 @@ export default async function AdminPage() {
               href="/"
               className="inline-flex h-9 items-center rounded-lg bg-white px-3.5 text-[13px] font-semibold text-black transition-colors hover:bg-white/90"
             >
-              Return to Cognix
+              Return to Curator
             </Link>
             <Link
               href="/billing"

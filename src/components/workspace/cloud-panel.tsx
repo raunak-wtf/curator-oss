@@ -50,7 +50,7 @@ const NAV: { heading: string; items: { id: CloudSection; label: string; icon: Lu
     ],
   },
   {
-    heading: "Cognix Cloud",
+    heading: "Curator Cloud",
     items: [
       { id: "cloud", label: "Overview", icon: Cloud },
       ...CLOUD_FEATURE_ORDER.map((feature) => ({
@@ -111,7 +111,7 @@ export function CloudPanel(props: CloudPanelProps) {
     }
   }, [project.id]);
 
-  // Refresh which variables are set whenever a Cognix Cloud page opens, since Secrets may have changed.
+  // Refresh which variables are set whenever a Curator Cloud page opens, since Secrets may have changed.
   const onCloudPage = section === "cloud" || section in CLOUD_FEATURES;
   useEffect(() => {
     if (!onCloudPage) return;
@@ -210,8 +210,8 @@ export function CloudPanel(props: CloudPanelProps) {
                     )}
                   >
                     <item.icon className="size-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{item.id === "cloud" ? "Cognix Cloud" : item.label}</span>
-                    {locked ? <Lock className="ml-auto size-3 text-white/30" aria-label="Locked until Cognix Cloud is on" /> : null}
+                    <span className="truncate">{item.id === "cloud" ? "Curator Cloud" : item.label}</span>
+                    {locked ? <Lock className="ml-auto size-3 text-white/30" aria-label="Locked until Curator Cloud is on" /> : null}
                   </button>
                 );
               })}
@@ -265,6 +265,8 @@ export function CloudPanel(props: CloudPanelProps) {
                 </section>
               ) : section === "cloud" ? (
                 <CloudOverview
+                  key={project.id + String(cloudEnabled)}
+                  projectId={project.id}
                   enabled={cloudEnabled}
                   busy={cloudBusy}
                   isBuilding={isBuilding}
@@ -287,7 +289,7 @@ function EnableButton({
   busy,
   isBuilding = false,
   onClick,
-  label = "Turn on Cognix Cloud",
+  label = "Turn on Curator Cloud",
 }: {
   busy: boolean;
   isBuilding?: boolean;
@@ -299,7 +301,7 @@ function EnableButton({
       type="button"
       onClick={onClick}
       disabled={busy || isBuilding}
-      title={isBuilding ? "Wait for the current build to finish before turning on Cognix Cloud" : undefined}
+      title={isBuilding ? "Wait for the current build to finish before turning on Curator Cloud" : undefined}
       className="inline-flex h-9 w-full max-w-64 items-center justify-center gap-2 rounded-lg bg-white px-4 text-[13px] font-semibold text-black hover:bg-white/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9f94ff] disabled:opacity-60 [@media(pointer:coarse)]:h-11"
     >
       {busy ? <PixelLoader className="text-black" /> : null}
@@ -308,7 +310,7 @@ function EnableButton({
   );
 }
 
-/** The locked state shown on every Cognix Cloud page until the owner turns it on. */
+/** The locked state shown on every Curator Cloud page until the owner turns it on. */
 function CloudGate({
   icon: Icon,
   title,
@@ -342,6 +344,7 @@ function CloudGate({
 }
 
 function CloudOverview({
+  projectId,
   enabled,
   busy,
   isBuilding,
@@ -349,6 +352,7 @@ function CloudOverview({
   onSetEnabled,
   onOpen,
 }: {
+  projectId: string;
   enabled: boolean;
   busy: boolean;
   isBuilding: boolean;
@@ -356,11 +360,30 @@ function CloudOverview({
   onSetEnabled: (enabled: boolean) => void;
   onOpen: (section: CloudSection) => void;
 }) {
+  const [health, setHealth] = useState<{ services: Record<CloudFeature, string>; checkedAt: string } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
+
+  async function checkServices() {
+    setChecking(true);
+    setCheckFailed(false);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/cloud?check=services`, { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      setHealth(await response.json());
+    } catch {
+      setCheckFailed(true);
+      setHealth(null);
+    } finally {
+      setChecking(false);
+    }
+  }
+
   if (!enabled) {
     return (
       <CloudGate
         icon={Cloud}
-        title="Turn on Cognix Cloud"
+        title="Turn on Curator Cloud"
         description="Enable access to managed PostgreSQL, file storage, authentication, and email."
         busy={busy}
         isBuilding={isBuilding}
@@ -370,14 +393,11 @@ function CloudOverview({
   }
 
   function statusSummary(feature: CloudFeature) {
-    if (secretNames === null) return "Checking variables…";
-    const meta = CLOUD_FEATURES[feature];
-    const missing = meta.env.filter((name) => !secretNames.includes(name)).length;
-    if (feature === "database") return missing === 0 ? "Provisioned · Ready" : "Click to provision database";
-    if (feature === "storage") return missing === 0 ? "Provisioned · Ready" : "Click to provision bucket";
-    if (feature === "email") return secretNames.includes("RESEND_API_KEY") ? "Connected · Ready" : "Connect email API key";
-    if (feature === "auth") return missing === 0 ? "Configured · Ready" : "Needs database setup";
-    return missing === 0 ? "Ready" : `${missing} ${missing === 1 ? "variable" : "variables"} missing`;
+    if (checking) return "Checking\u2026";
+    if (health) return health.services[feature];
+    if (secretNames === null) return "Check services to see status";
+    const missing = CLOUD_FEATURES[feature].env.filter(name => !secretNames.includes(name)).length;
+    return missing === 0 ? "Configured, unchecked" : "Finish setup";
   }
 
   return (
@@ -385,7 +405,7 @@ function CloudOverview({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="cloud-overview-heading" className="text-lg font-semibold tracking-tight text-white">
-            Cognix Cloud
+            Curator Cloud
           </h2>
           <p className="mt-1 flex items-center gap-2 text-[13px] text-white/55">
             <span className="size-2 rounded-full bg-emerald-400" aria-hidden="true" /> On · Database, Storage, Emails, and Authentication unlocked.
@@ -397,7 +417,7 @@ function CloudOverview({
           onClick={() => {
             if (
               window.confirm(
-                "Turn off Cognix Cloud? Existing code, database, buckets, and secrets stay intact, and Cognix will ask again before adding new Cloud services.",
+                "Turn off Curator Cloud? Existing code, database, buckets, and secrets stay intact, and Curator will ask again before adding new Cloud services.",
               )
             ) {
               onSetEnabled(false);
@@ -407,6 +427,16 @@ function CloudOverview({
         >
           {busy ? "Saving…" : "Turn off"}
         </button>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button type="button" disabled={checking || busy} onClick={checkServices}
+          className="min-h-8 rounded-lg border border-white/15 px-3 text-[13px] text-white hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9f94ff] disabled:opacity-60 [@media(pointer:coarse)]:min-h-11">
+          {checking ? "Checking\u2026" : "Check services"}
+        </button>
+        <span role="status" className="text-xs tabular-nums text-white/70">
+          {checkFailed ? "Could not check services. Try again." : checking ? "Checking connected services" :
+            health ? "Checked at " + new Date(health.checkedAt).toLocaleTimeString() : "Read-only checks"}
+        </span>
       </div>
       <ul className="mt-5 grid gap-2 @[520px]:grid-cols-2">
         {CLOUD_FEATURE_ORDER.map((feature) => {

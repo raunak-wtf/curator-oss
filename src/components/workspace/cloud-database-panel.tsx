@@ -272,7 +272,7 @@ export function CloudDatabasePanel({
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="cloud-database-heading" className="text-lg font-semibold tracking-tight text-white">
-            Cognix Cloud Database
+            Curator Cloud Database
           </h2>
           <p className="mt-1 text-[13px] text-white/55">
             Serverless PostgreSQL with instant branching, autoscaling compute, snapshots, and direct AI tool access.
@@ -297,7 +297,7 @@ export function CloudDatabasePanel({
             <div className="min-w-0 flex-1">
               <p className="text-[13px] font-medium text-amber-100">Automatic database provisioning is not configured</p>
               <p className="mt-1 text-[12px] leading-5 text-amber-200/75">
-                Configure Cloud Database provisioning in the Cognix server environment, then refresh to provision isolated PostgreSQL databases automatically.
+                Configure Cloud Database provisioning in the Curator server environment, then refresh to provision isolated PostgreSQL databases automatically.
               </p>
             </div>
           </div>
@@ -313,7 +313,7 @@ export function CloudDatabasePanel({
               </p>
               <p className="mt-1 text-[12.5px] leading-5 text-white/55">
                 {data.neonApiConfigured
-                  ? "Provision a dedicated PostgreSQL 17 instance for this app. Cognix writes pooled DATABASE_URL and unpooled DIRECT_URL to .env.local automatically."
+                  ? "Provision a dedicated PostgreSQL 17 instance for this app. Curator writes pooled DATABASE_URL and unpooled DIRECT_URL to .env.local automatically."
                   : "Once database provisioning is enabled on the server, you can provision a dedicated PostgreSQL instance in one click."}
               </p>
               {data.lastError ? <p className="mt-2 text-[12px] text-red-300">{data.lastError}</p> : null}
@@ -421,12 +421,12 @@ export function CloudDatabasePanel({
               <div className="rounded-lg border border-white/10 bg-white/[0.02] p-6 text-center">
                 <p className="text-[13.5px] font-medium text-white">No application tables yet</p>
                 <p className="mx-auto mt-1 max-w-md text-[12.5px] text-white/50">
-                  Your PostgreSQL database is ready. Ask Cognix to generate your database schema, or run SQL directly in the SQL Runner tab.
+                  Your PostgreSQL database is ready. Ask Curator to generate your database schema, or run SQL directly in the SQL Runner tab.
                 </p>
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onAskAgent("Create a PostgreSQL schema in Cognix Cloud Database for this app and wire server actions to persist data")}
+                    onClick={() => onAskAgent("Create a PostgreSQL schema in Curator Cloud Database for this app and wire server actions to persist data")}
                     className={btnPrimary}
                   >
                     <Sparkles className="size-3.5" aria-hidden="true" /> Build schema with AI

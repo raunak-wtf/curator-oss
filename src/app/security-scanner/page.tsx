@@ -7,8 +7,8 @@ import { ensureUser, getUserSubscription, hasActiveSubscriptionAccess, listProje
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Security review · Cognix",
-  description: "Ask the Cognix security agent to review, explain, and fix vulnerabilities in a GitHub repository.",
+  title: "Security review · Curator",
+  description: "Ask the Curator security agent to review, explain, and fix vulnerabilities in a GitHub repository.",
 };
 
 /** Security mode: the home composer with a repository selector. `?repo=owner/name` preselects a repository. */

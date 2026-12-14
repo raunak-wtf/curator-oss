@@ -885,7 +885,7 @@ export async function executeProjectSql(
 }
 
 export async function inspectProjectTables(connectionUrl: string): Promise<IntrospectedTable[]> {
-  if (!isNeonHttpCompatibleUrl(connectionUrl)) return [];
+  if (!isNeonHttpCompatibleUrl(connectionUrl)) throw new NeonApiError("Schema inspection requires a compatible Neon connection. Check the database URL.", 400);
   try {
     const sql = neon(connectionUrl, {
       fetchOptions: { cache: "no-store", signal: AbortSignal.timeout(10_000) },
@@ -936,7 +936,7 @@ export async function inspectProjectTables(connectionUrl: string): Promise<Intro
       columns: columnsByKey.get(`${table.schema}.${table.name}`) ?? [],
     }));
   } catch {
-    return [];
+    throw new NeonApiError("Could not inspect database tables. Check connectivity and retry.", 503);
   }
 }
 
@@ -1043,7 +1043,7 @@ export async function ensureProjectNeonDatabase(
         const remote = await getNeonProject(cloud.neonProjectId);
         const synced = await syncNeonConnectionSecrets(project, remote.id);
         await updateProjectCloud(project.id, {
-          status: "ready",
+          ...(cloud.status === "provisioning" ? {} : { status: "ready" as const }),
           neonProjectId: remote.id,
           neonRegion: remote.region_id,
           lastError: null,
@@ -1070,10 +1070,12 @@ export async function ensureProjectNeonDatabase(
       pgVersion: options.pgVersion,
     });
     const neonProject = created.project;
+    // Save the provider identifier before secret synchronization so a retry can reuse it.
+    await updateProjectCloud(project.id, { neonProjectId: neonProject.id, neonRegion: neonProject.region_id });
     const synced = await syncNeonConnectionSecrets(project, neonProject.id);
 
     await updateProjectCloud(project.id, {
-      status: "ready",
+      ...(cloud?.status === "provisioning" ? {} : { status: "ready" as const }),
       neonProjectId: neonProject.id,
       neonRegion: neonProject.region_id,
       lastError: null,

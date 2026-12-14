@@ -418,7 +418,7 @@ export function PublishSection({
                           className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3 text-[12px] font-semibold text-black hover:bg-white/85 [@media(pointer:coarse)]:h-11"
                         >
                           <Sparkles className="size-3.5" aria-hidden="true" />
-                          Fix issues with Cognix
+                          Fix issues with Curator
                         </button>
                       </div>
                     ) : null}

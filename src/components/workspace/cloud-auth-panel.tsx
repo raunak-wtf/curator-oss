@@ -141,10 +141,10 @@ export function CloudAuthPanel({
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="cloud-auth-heading" className="text-lg font-semibold tracking-tight text-white">
-            Cognix Cloud Authentication
+            Curator Cloud Authentication
           </h2>
           <p className="mt-1 text-[13px] text-white/55">
-            Email/password, verification, password reset, and OAuth sessions stored directly in your Cognix Cloud PostgreSQL database.
+            Email/password, verification, password reset, and OAuth sessions stored directly in your Curator Cloud PostgreSQL database.
           </p>
         </div>
         <button
@@ -243,7 +243,7 @@ export function CloudAuthPanel({
               <p className="text-[11.5px] text-white/45">
                 {data.databaseSet
                   ? "Connected to PostgreSQL for user, session, account, and verification tables."
-                  : "Provision Cognix Cloud PostgreSQL so authentication can persist users and sessions."}
+                  : "Provision Curator Cloud PostgreSQL so authentication can persist users and sessions."}
               </p>
             </div>
           </div>
@@ -339,7 +339,7 @@ export function CloudAuthPanel({
           <ShieldCheck className="mx-auto size-6 text-white/50" aria-hidden="true" />
           <h3 className="mt-2.5 text-[14px] font-medium text-white">Authentication tables are not in PostgreSQL yet</h3>
           <p className="mx-auto mt-1 max-w-md text-[12.5px] leading-5 text-white/50">
-            Ask Cognix to set up Cognix Cloud Authentication with PostgreSQL (<code className="font-mono">user</code>,{" "}
+            Ask Curator to set up Curator Cloud Authentication with PostgreSQL (<code className="font-mono">user</code>,{" "}
             <code className="font-mono">session</code>, <code className="font-mono">account</code>, and{" "}
             <code className="font-mono">verification</code> tables), sign-in/sign-up screens, and protected routes.
           </p>
@@ -349,7 +349,7 @@ export function CloudAuthPanel({
               type="button"
               onClick={() =>
                 onAskAgent(
-                  "Set up Cognix Cloud Authentication with PostgreSQL, migrate the auth tables, and create sign-up, sign-in, and protected account views",
+                  "Set up Curator Cloud Authentication with PostgreSQL, migrate the auth tables, and create sign-up, sign-in, and protected account views",
                 )
               }
               className={btnPrimary}

@@ -238,7 +238,7 @@ export function PreviewConsolePanel({
               disabled={isBuilding}
               onClick={() => onFixErrors(actionableErrors)}
               className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-white px-2.5 text-[11.5px] font-semibold text-black transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-45 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
-              title="Send detected errors to Cognix to fix automatically"
+              title="Send detected errors to Curator to fix automatically"
             >
               <Sparkles className="size-3.5" aria-hidden="true" />
               <span>Fix {actionableErrors.length === 1 ? "error" : `${actionableErrors.length} errors`}</span>
@@ -452,7 +452,7 @@ export function PreviewConsolePanel({
                         type="button"
                         disabled={isBuilding}
                         onClick={() => onFixErrors([entry])}
-                        aria-label="Fix this error with Cognix"
+                        aria-label="Fix this error with Curator"
                         className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-md border border-rose-400/30 bg-rose-500/15 px-2.5 font-sans text-[11px] font-medium text-rose-100 transition-colors hover:bg-rose-500/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-300 disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
                       >
                         <Sparkles className="size-3" aria-hidden="true" />

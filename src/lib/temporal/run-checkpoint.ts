@@ -1,0 +1,52 @@
+import type { AccumulatedToolCall } from "../ai/model-stream";
+import { gzipSync, gunzipSync } from "node:zlib";
+import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
+import type { AgentRunActivity, FileChangeSnapshot, TerminalCommand } from "../types";
+import type { TerminalCommandStats } from "../ai/terminal-log";
+import { decryptSecret, encryptSecret } from "../secrets-crypto";
+
+export type TurnCheckpoint = {
+  sandboxId: string;
+  nextTurn: number;
+  pendingCalls?: AccumulatedToolCall[];
+  elapsedMs: number;
+  maxAgentTurns: number;
+  messages: ChatCompletionMessageParam[];
+  changedPaths: string[];
+  fileChanges: FileChangeSnapshot[];
+  usedTools: string[];
+  activitySequence: number;
+  activity: AgentRunActivity[];
+  commands: TerminalCommand[];
+  stats: TerminalCommandStats;
+  totalPromptTokens: number;
+  totalCachedPromptTokens: number;
+  totalCompletionTokens: number;
+  modelTurnsExecuted: number;
+  completionNudges: number;
+  designGuideRead: boolean;
+  unresolvedErrors: string[];
+};
+
+export type RecoveryPhase = "ready" | "executing" | "finalizing";
+export type RecoveryRecord = { phase: string; payload: string | null; attempt: number };
+const maxBytes = 32 * 1024 * 1024;
+
+export function sealTurn(runId: string, state: TurnCheckpoint) {
+  const data = JSON.stringify({ version: 1, runId, state });
+  if (Buffer.byteLength(data) > maxBytes) return null;
+  return JSON.stringify(encryptSecret(gzipSync(data, { level: 1 }).toString("base64")));
+}
+
+export function openTurn(runId: string, record: RecoveryRecord): TurnCheckpoint {
+  if (record.phase !== "ready" || !record.payload) {
+    throw new Error("The worker stopped during an unconfirmed operation. Review the latest files and activity before continuing.");
+  }
+  const compressed = decryptSecret(JSON.parse(record.payload));
+  const envelope = JSON.parse(gunzipSync(Buffer.from(compressed, "base64"), { maxOutputLength: maxBytes }).toString());
+  if (envelope.version !== 1 || envelope.runId !== runId || !envelope.state?.sandboxId ||
+    !Number.isSafeInteger(envelope.state.nextTurn) || envelope.state.nextTurn < 0) {
+    throw new Error("Invalid build checkpoint. Review the workspace before continuing.");
+  }
+  return envelope.state;
+}

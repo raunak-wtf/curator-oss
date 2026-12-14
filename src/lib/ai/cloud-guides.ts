@@ -35,7 +35,7 @@ Cognix manages this project's PostgreSQL database on the server. Never ask the u
 
 ## 2. Application Code & Migration Setup (v0 Dual-Track Pattern)
 
-1. Install \`drizzle-orm\`, \`pg\`, \`server-only\`, \`zod\`, and dev dependencies \`drizzle-kit\` and \`@types/pg\` in a single \`npm install --no-audit --no-fund\`. Add scripts \`"db:generate": "drizzle-kit generate"\` and \`"db:push": "drizzle-kit push --force"\` to \`package.json\`.
+1. Install \`drizzle-orm\`, \`pg\`, \`server-only\`, \`zod\`, and dev dependencies \`drizzle-kit\` and \`@types/pg\` in a single \`npm install --no-audit --no-fund\`. Add scripts \`"db:generate": "drizzle-kit generate"\` and \`"db:migrate": "drizzle-kit migrate"\` to \`package.json\`.
 2. Create \`src/lib/db.ts\` (or \`lib/db.ts\` matching \`@/*\` in \`tsconfig.json\`) with serverless-safe pool timeouts so suspended PostgreSQL compute wakes cleanly AND interactive transactions (required by \`better-auth\`) work reliably:
    \`\`\`ts
    import "server-only";
@@ -70,7 +70,7 @@ Cognix manages this project's PostgreSQL database on the server. Never ask the u
    *(Never use \`drizzle-orm/neon-http\` when \`better-auth\` is enabled, because \`better-auth\` requires interactive SQL transactions that \`neon-http\` does not support.)*
 3. Define tables in \`src/lib/schema.ts\` with \`pgTable\`.
    - **Critical rule for \`schema.ts\`**: Keep \`schema.ts\` strictly pure Drizzle table definitions — **never** add \`import "server-only"\` or \`@/\` path aliases inside \`schema.ts\`, because \`drizzle-kit\` loads \`schema.ts\` directly in Node outside Next.js!
-   - **Important**: If the app also uses authentication, include the 4 authentication tables (\`user\`, \`session\`, \`account\`, \`verification\`) in this exact same \`schema.ts\` file (see the \`auth\` guide) so \`drizzle-kit push --force\` manages all tables together without dropping auth tables!
+   - **Important**: If the app also uses authentication, include the 4 authentication tables (\`user\`, \`session\`, \`account\`, \`verification\`) in this exact same \`schema.ts\` file (see the \`auth\` guide) so \`drizzle-kit migrate\` manages all tables together without dropping auth tables!
    - Use \`uuid("id").defaultRandom().primaryKey()\` (or \`text("id")\`), \`timestamp("created_at", { withTimezone: true }).defaultNow().notNull()\`, foreign keys with \`onDelete: "cascade"\`, and \`index(...)\` on \`userId\`, status, token, and sort columns.
 4. Create \`drizzle.config.ts\` at the project root — **always load \`.env.local\` explicitly** because \`drizzle-kit\` only loads \`.env\` by default while Cognix writes secrets to \`.env.local\`:
    \`\`\`ts
@@ -88,9 +88,7 @@ Cognix manages this project's PostgreSQL database on the server. Never ask the u
      },
    });
    \`\`\`
-5. Every time you create or update \`schema.ts\`, push the schema non-interactively:
-   \`npx drizzle-kit generate && npx drizzle-kit push --force\`
-   - **Direct SQL fallback & seeding**: \`neon_database({ action: "run_sql", sql: "..." })\` supports multi-statement SQL scripts (\`CREATE TABLE IF NOT EXISTS ...\`, \`ALTER TABLE ...\`, \`CREATE INDEX IF NOT EXISTS ...\`, \`INSERT INTO ...\`). If \`drizzle-kit push\` ever hits an interactive rename/enum prompt or CLI issue, immediately apply idempotent DDL directly via \`neon_database({ action: "run_sql" })\` so tables are guaranteed live!
+5. Run npx drizzle-kit generate and inspect the migration SQL and existing migration history. Apply reviewed additive changes with npx drizzle-kit migrate. For destructive or ambiguous changes, stop for explicit approval and create a recovery point first. Never bypass approval using raw SQL.
    - Always call \`neon_database({ action: "inspect_schema" })\` afterward to confirm every table and column exists in PostgreSQL.
 
 ## 3. Query & Mutation Rules
@@ -333,7 +331,7 @@ Install \`better-auth\`, \`drizzle-orm\`, \`pg\`, \`server-only\`, and dev depen
 
 ## 2. Unified Auth Tables in \`src/lib/schema.ts\`
 
-Always include these exact 4 core tables inside \`src/lib/schema.ts\` alongside your application tables so \`npx drizzle-kit push --force\` manages both auth and app tables together without table-drop conflicts, and so **Cloud → Authentication** displays live users and sessions:
+Always include these exact 4 core tables inside \`src/lib/schema.ts\` alongside your application tables so \`npx drizzle-kit migrate\` manages both auth and app tables together without table-drop conflicts, and so **Cloud → Authentication** displays live users and sessions:
 
 \`\`\`ts
 import { boolean, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
@@ -401,11 +399,11 @@ export const verification = pgTable(
 );
 \`\`\`
 
-Reference \`user.id\` in your domain tables (\`userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" })\`), then run \`npx drizzle-kit generate && npx drizzle-kit push --force\`.
+Reference \`user.id\` in your domain tables (\`userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" })\`), then run \`npx drizzle-kit generate\`, review SQL, then apply approved migrations with \`npx drizzle-kit migrate\`.
 
 ## 3. Server Config: \`src/lib/auth.ts\` (Cross-Origin Preview Iframe Safe!)
 
-**Critical**: Cognix serves live previews and published apps over HTTPS inside a cross-origin preview iframe (\`COGNIX_HOSTED_PREVIEW="1"\` is set even during \`npm run dev\` when \`NODE_ENV="development"\`). You **must** include \`COGNIX_HOSTED_PREVIEW === "1"\` in \`isHostedHttps\` AND enable \`useSecureCookies: true\` + \`sameSite: "none", secure: true, partitioned: true\` + wildcard/dynamic \`trustedOrigins\` so session cookies and CSRF origin checks succeed inside the preview iframe and on published custom domains!
+**Critical**: Cognix serves live previews and published apps over HTTPS inside a cross-origin preview iframe (\`COGNIX_HOSTED_PREVIEW="1"\` is set even during \`npm run dev\` when \`NODE_ENV="development"\`). You **must** include \`COGNIX_HOSTED_PREVIEW === "1"\` in \`isHostedHttps\` AND enable \`useSecureCookies: true\` + \`sameSite: "none", secure: true, partitioned: true\` + exact, server-configured \`trustedOrigins\` so session cookies and CSRF origin checks succeed inside the preview iframe and on published custom domains!
 
 \`\`\`ts
 import "server-only";
@@ -427,28 +425,7 @@ export const auth = betterAuth({
     schema,
   }),
   secret: process.env.BETTER_AUTH_SECRET,
-  trustedOrigins: (request) => {
-    const origins = new Set<string>([
-      "http://localhost:3000",
-      "http://127.0.0.1:3000",
-      "https://*.daytona.work",
-      "https://*.daytona.works",
-      "https://*.daytonaproxy01.net",
-      "https://*.curatorsite.in",
-      "https://*.curator.codes",
-    ]);
-    if (process.env.BETTER_AUTH_URL) origins.add(process.env.BETTER_AUTH_URL);
-    const origin = request?.headers.get("origin");
-    const host = request?.headers.get("x-forwarded-host") ?? request?.headers.get("host");
-    const proto = request?.headers.get("x-forwarded-proto") ?? "https";
-    if (host) {
-      origins.add(\`\${proto}://\${host}\`);
-      origins.add(\`https://\${host}\`);
-      origins.add(\`http://\${host}\`);
-    }
-    if (origin) origins.add(origin);
-    return [...origins];
-  },
+  trustedOrigins: (process.env.COGNIX_AUTH_ORIGINS || (isHostedHttps ? "" : "http://localhost:3000,http://127.0.0.1:3000")).split(",").filter(Boolean),
   emailAndPassword: {
     enabled: true,
     autoSignIn: true,

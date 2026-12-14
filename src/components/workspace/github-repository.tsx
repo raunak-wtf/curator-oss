@@ -16,7 +16,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(url, { cache: "no-store", ...init, headers: init?.body ? { "Content-Type": "application/json" } : undefined });
   } catch {
-    throw Object.assign(new Error("Cognix couldn't reach the server. Check your connection and try again."), { code: "network" });
+    throw Object.assign(new Error("Curator couldn't reach the server. Check your connection and try again."), { code: "network" });
   }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(payload.error ?? "Something went wrong. Try again."), { code: payload.code as string | undefined });
@@ -31,23 +31,23 @@ const input =
   "h-9 w-full rounded-lg border border-white/[0.12] bg-[#101010] px-3 text-[13px] text-white outline-none placeholder:text-white/30 focus:border-white/35 [@media(pointer:coarse)]:h-11";
 
 const STATE_COPY: Record<GitSyncStatus["state"], { label: string; dot: string; detail: (status: GitSyncStatus) => string }> = {
-  in_sync: { label: "In sync", dot: "bg-emerald-400", detail: () => "Cognix and GitHub are on the same commit." },
+  in_sync: { label: "In sync", dot: "bg-emerald-400", detail: () => "Curator and GitHub are on the same commit." },
   local_ahead: {
     label: "Waiting to push",
     dot: "bg-sky-400",
     detail: (status) =>
-      `${status.localChanges} ${status.localChanges === 1 ? "file" : "files"} saved as checkpoints in Cognix but not on GitHub yet. Cognix pushes them automatically.`,
+      `${status.localChanges} ${status.localChanges === 1 ? "file" : "files"} saved as checkpoints in Curator but not on GitHub yet. Curator pushes them automatically.`,
   },
   remote_ahead: {
     label: "GitHub has new commits",
     dot: "bg-sky-400",
-    detail: (status) => `${status.remoteCommits || "New"} ${status.remoteCommits === 1 ? "commit" : "commits"} on ${status.branch} that Cognix doesn't have yet. They sync automatically before the next build.`,
+    detail: (status) => `${status.remoteCommits || "New"} ${status.remoteCommits === 1 ? "commit" : "commits"} on ${status.branch} that Curator doesn't have yet. They sync automatically before the next build.`,
   },
   diverged: {
-    label: "Cognix and GitHub have diverged",
+    label: "Curator and GitHub have diverged",
     dot: "bg-amber-400",
     detail: (status) =>
-      `Both changed ${status.branch} since the last sync. Cognix left ${status.branch} as is and pushed its work to cognix-sync. Merge it with a pull request, or use GitHub's version.`,
+      `Both changed ${status.branch} since the last sync. Curator left ${status.branch} as is and pushed its work to cognix-sync. Merge it with a pull request, or use GitHub's version.`,
   },
 };
 
@@ -144,7 +144,7 @@ export function LinkedRepository({
       onChange(result.repository);
       setSync(result.sync);
       if (result.status === "committed") toast.success(`Pushed ${result.filesChanged} pending ${result.filesChanged === 1 ? "file" : "files"} to GitHub.`);
-      else if (result.status === "diverged") toast.message(`GitHub had changes too, so Cognix pushed to ${result.branch}.`);
+      else if (result.status === "diverged") toast.message(`GitHub had changes too, so Curator pushed to ${result.branch}.`);
     } catch (caught) {
       const apiError = caught as ApiError;
       setError({ message: apiError.message, code: apiError.code });
@@ -164,7 +164,7 @@ export function LinkedRepository({
 
   async function pull(discardLocal = false) {
     if (busy) return;
-    if (discardLocal && !window.confirm("Replace Cognix's version with GitHub's? Cognix's unpushed changes are saved as a checkpoint you can restore.")) return;
+    if (discardLocal && !window.confirm("Replace Curator's version with GitHub's? Curator's unpushed changes are saved as a checkpoint you can restore.")) return;
     setBusy(discardLocal ? "replace" : "pull");
     setError(null);
     try {
@@ -186,7 +186,7 @@ export function LinkedRepository({
   }
 
   async function unlink() {
-    if (!window.confirm(`Disconnect ${repository.fullName}? Sync stops. The repository and its history stay on GitHub, and the project stays in Cognix.`)) return;
+    if (!window.confirm(`Disconnect ${repository.fullName}? Sync stops. The repository and its history stay on GitHub, and the project stays in Curator.`)) return;
     try {
       await api(`/api/projects/${projectId}/github`, { method: "DELETE" });
       toast.success("Repository disconnected.");
@@ -223,7 +223,7 @@ export function LinkedRepository({
                 ) : null}
               </>
             ) : (
-              " · No pushes from Cognix yet"
+              " · No pushes from Curator yet"
             )}
           </p>
         </div>
@@ -329,9 +329,9 @@ export function LinkedRepository({
       <p className="mt-4 flex items-start gap-2 rounded-lg bg-white/[0.03] px-3 py-2.5 text-[12px] leading-5 text-white/55">
         <GitCommitHorizontal className="mt-0.5 size-3.5 shrink-0 text-white/40" aria-hidden="true" />
         <span>
-          Cognix&apos;s agent pushes its work to <span className="font-mono text-white/75">{repository.defaultBranch}</span> automatically when each task finishes.{" "}
+          Curator&apos;s agent pushes its work to <span className="font-mono text-white/75">{repository.defaultBranch}</span> automatically when each task finishes.{" "}
           {commitsAs.kind === "bot" ? (
-            <>Commits appear as <strong className="font-medium text-white/80">{commitsAs.name ?? "the Cognix app"}</strong>, with you as co-author.</>
+            <>Commits appear as <strong className="font-medium text-white/80">{commitsAs.name ?? "the Curator app"}</strong>, with you as co-author.</>
           ) : (
             <>Commits appear under your GitHub account.</>
           )}
@@ -405,7 +405,7 @@ function BranchPicker({
 
   async function switchTo(name: string) {
     if (name === active || working) return;
-    if (!window.confirm(`Switch to ${name}? Cognix replaces the project's files with that branch and syncs it from now on.`)) return;
+    if (!window.confirm(`Switch to ${name}? Curator replaces the project's files with that branch and syncs it from now on.`)) return;
     setWorking(name);
     try {
       const result = await api<{ repository: ProjectRepositoryView; filesChanged: number }>(`/api/projects/${projectId}/github/branches`, {
@@ -469,7 +469,7 @@ function BranchPicker({
         <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]">{active}</span>
         <ChevronDown className="size-3.5 shrink-0 text-white/40" aria-hidden="true" />
       </button>
-      <p className="mt-1 text-[11.5px] text-white/40">Cognix edits and syncs this branch.</p>
+      <p className="mt-1 text-[11.5px] text-white/40">Curator edits and syncs this branch.</p>
 
       {open ? (
         <div

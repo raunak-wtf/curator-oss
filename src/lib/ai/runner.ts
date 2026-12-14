@@ -1,3 +1,5 @@
+import { sealTurn, type RecoveryPhase, type TurnCheckpoint } from "../temporal/run-checkpoint";
+import { checkSchemaTables, settleUsage } from "./run-safety";
 import path from "node:path";
 import OpenAI from "openai";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
@@ -29,7 +31,7 @@ import {
   listSecretNames,
   recordAgentRunMetric,
   recordCreditUsage,
-  refundReservedCredits,
+  releaseRunHold,
   updateAttachmentSandboxPath,
   updateMessageMetadata,
   updateProject,
@@ -55,7 +57,7 @@ import { safeFileName } from "../utils";
 import { ensureVisualEditBridge } from "../visual-edit-bridge";
 import { isProductionBuildCommand, resolveAgentMaxTurns, shouldRefreshAgentContext } from "./agent-policy";
 import { inferPromptCloudFeatures } from "./cloud-intent";
-import { streamModelTurnWithRetry } from "./model-stream";
+import { streamModelTurnWithRetry, type AccumulatedToolCall } from "./model-stream";
 import { buildPlanSystemPrompt, buildSystemPrompt, type PromptCloudState } from "./system-prompt";
 import { buildMultimodalUserContent, hasNativeFileParts } from "./multimodal";
 import {
@@ -78,7 +80,7 @@ import { compactAgentMessages, shouldCompactContext, truncateCommandOutputDeterm
 import { parseBuildDiagnostics } from "./diagnostic-parser";
 import { createFrontendDesignBlueprint, renderFrontendDesignBlueprint } from "./frontend-design-blueprint";
 import { createAgentLoopGuard, resolveAdaptiveTurnBudget, resolveBuildTimeBudget } from "./loop-guard";
-import { partitionToolCallBatches } from "./tool-batching";
+import { executeToolWaves } from "./tool-batching";
 import { createRunPerformanceTracker } from "./run-performance";
 import { interactiveTools, isInteractiveTool, runInteractiveTool } from "./interactive-tools";
 import { cloudProviderTools, executeCloudProviderTool, isCloudProviderTool } from "./cloud-tools";
@@ -159,15 +161,17 @@ async function loadLiveCloudSummaries(project: Project, decryptedSecrets: Record
   const activeBucket = decryptedSecrets.S3_BUCKET;
 
   const [tables, buckets] = await Promise.all([
-    dbUrl ? withFastTimeout(inspectProjectTables(dbUrl), 5_500, []) : Promise.resolve([]),
+    dbUrl ? withFastTimeout(inspectProjectTables(dbUrl), 5_500, null) : Promise.resolve([]),
     isBucketlineConfigured() ? withFastTimeout(listProjectBuckets(project.id), 4_500, []) : Promise.resolve([]),
   ]);
 
   let liveDatabaseSummary: string | undefined;
   if (dbUrl) {
-    if (tables.length === 0) {
+    if (!tables) {
+      liveDatabaseSummary = "Database inspection unavailable. Retry inspection before making any schema changes.";
+    } else if (tables.length === 0) {
       liveDatabaseSummary =
-        "- **Cloud Database (PostgreSQL)**: Connected (`DATABASE_URL` & `DIRECT_URL` ready in `.env.local`), currently **0 tables** in `public` — define `schema.ts` and run `npx drizzle-kit generate && npx drizzle-kit push --force`.";
+        "- **Cloud Database (PostgreSQL)**: Connected (`DATABASE_URL` & `DIRECT_URL` ready in `.env.local`), currently **0 tables** in `public` — define `schema.ts` and run `npx drizzle-kit generate`, review SQL, then apply approved migrations with `npx drizzle-kit migrate`.";
     } else {
       const tableLines = tables.slice(0, 20).map((table) => {
         const cols = table.columns
@@ -218,10 +222,13 @@ export async function runAgent(input: {
   reservedCreditsHundredths?: number;
   /** Stable orchestration id used to make telemetry and credit settlement replay-safe. */
   durableRunId?: string;
+  resume?: TurnCheckpoint;
+  checkpoint?: (phase: RecoveryPhase, payload: string | null) => Promise<void>;
   emit: Emit;
 }) {
   const { emit, prompt } = input;
-  const runStartedAt = Date.now();
+  const resume = input.resume;
+  const runStartedAt = Date.now() - (resume?.elapsedMs ?? 0);
   const runMetricId = input.durableRunId ?? crypto.randomUUID();
   const runPerformance = createRunPerformanceTracker(runStartedAt);
   runPerformance.setArchitecture(getPerformanceArchitectureMetadata());
@@ -230,6 +237,10 @@ export async function runAgent(input: {
   const planMode = input.project.mode !== "security" && input.chatMode === "plan";
   const requestedRunMode: "build" | "plan" | "security" = input.project.mode === "security" ? "security" : planMode ? "plan" : "build";
   const reservedHold = Math.max(0, Math.trunc(input.reservedCreditsHundredths ?? 0));
+  const releaseHold = () => settleUsage({ idempotencyKey: runMetricId }, () => releaseRunHold({
+    id: runMetricId, ownerId: input.project.ownerId, projectId: input.project.id,
+    mode: requestedRunMode, reservedCreditsHundredths: reservedHold,
+  }));
   async function persistEarlyRunMetric(messageId: string | null, errorCategory: string) {
     const completedAt = new Date();
     await recordAgentRunMetric({
@@ -253,7 +264,7 @@ export async function runAgent(input: {
 
   if (!isAgentConfigured) {
     if (reservedHold > 0) {
-      await refundReservedCredits(input.project.ownerId, reservedHold).catch(() => undefined);
+      await releaseHold();
     }
     await emit({ type: "status", label: "Waiting for a model connection" });
     const content =
@@ -278,7 +289,7 @@ export async function runAgent(input: {
       lastSandboxError = error;
       if (sandboxAttempt >= 3) {
         if (reservedHold > 0) {
-          await refundReservedCredits(input.project.ownerId, reservedHold).catch(() => undefined);
+          await releaseHold();
         }
         await persistEarlyRunMetric(null, "sandbox");
         throw error;
@@ -290,12 +301,13 @@ export async function runAgent(input: {
   if (!ensured) throw (lastSandboxError instanceof Error ? lastSandboxError : new Error("Could not start workspace."));
   runPerformance.enterStage("setup");
   const { sandbox, project: sandboxProject } = ensured;
+  if (resume && sandbox.id !== resume.sandboxId) throw new Error("The saved workspace was replaced. Check the project files before continuing.");
   let project = sandboxProject;
   const security = project.mode === "security";
   const projectRoot = await getProjectRoot(sandbox);
   const projectFsRoot = getProjectFsRoot();
   await sandbox.process.executeCommand("mkdir -p app", path.posix.dirname(projectRoot), undefined, 30);
-  if (security && project.securitySource) {
+  if (!resume && security && project.securitySource) {
     // Security mode: bring in the latest commit of the repository. Unpushed changes in the sandbox are kept.
     await emit({ type: "status", label: `Checking ${project.securitySource.fullName} for new commits` });
     const imported = await importSecuritySource(project, sandbox, projectRoot);
@@ -361,7 +373,7 @@ export async function runAgent(input: {
     });
   }
   let scaffoldAppliedNote = "";
-  if (!security && !planMode && !repository && isScaffoldBootstrapEnabled()) {
+  if (!resume && !security && !planMode && !repository && isScaffoldBootstrapEnabled()) {
     const bootstrapped = await runPerformance.withStage("scaffold", () =>
       materializeProjectScaffold({
         project,
@@ -396,7 +408,7 @@ export async function runAgent(input: {
 
   // Two-way sync: commits pushed to the linked branch on GitHub come into the project before the agent starts.
   let githubSyncNote = "";
-  if (repository && project.sandboxId) {
+  if (!resume && repository && project.sandboxId) {
     await emit({ type: "status", label: `Checking ${repository.fullName} for changes` });
     const sync = await pullBeforeBuild(project, project.ownerId).catch(() => null);
     if (sync?.pulled) {
@@ -408,7 +420,7 @@ export async function runAgent(input: {
   }
 
   const stagedAttachments = await Promise.all(
-    input.attachments.map(async (attachment) => {
+    (resume ? [] : input.attachments).map(async (attachment) => {
       const activityStartedAt = Date.now();
       const sandboxName = `${attachment.id}-${safeFileName(attachment.name)}`;
       const relativeUploadPath = `uploads/${sandboxName}`;
@@ -550,7 +562,6 @@ export async function runAgent(input: {
     if (creditsSettled) {
       return { creditsChargedHundredths: 0, complexityTier: "standard" as const, totalTokens: totalPromptTokens + totalCompletionTokens };
     }
-    creditsSettled = true;
     const mode: "build" | "plan" | "security" = security ? "security" : planMode ? "plan" : "build";
     const cloudActions = usedTools.filter((name) => CLOUD_ACTION_TOOLS.has(name)).length;
     const calc = calculateAgentCredits({
@@ -566,8 +577,8 @@ export async function runAgent(input: {
       durationMs,
     });
     const totalTokens = totalPromptTokens + totalCompletionTokens;
-    await recordCreditUsage({
-      ...(input.durableRunId ? { idempotencyKey: input.durableRunId } : {}),
+    const posted = await settleUsage({
+      idempotencyKey: runMetricId,
       userId: project.ownerId,
       projectId: project.id,
       messageId,
@@ -585,11 +596,12 @@ export async function runAgent(input: {
       creditsHundredths: calc.creditsHundredths,
       reservedHundredths: reservedHold,
       description: calc.description,
-    }).catch(() => undefined);
+    }, recordCreditUsage);
+    creditsSettled = true;
     const usageMeta = {
-      creditsChargedHundredths: calc.creditsHundredths,
-      complexityTier: calc.complexityTier,
-      totalTokens,
+      creditsChargedHundredths: posted.creditsHundredths,
+      complexityTier: posted.complexityTier,
+      totalTokens: posted.totalTokens,
     };
     if (messageId) {
       await updateMessageMetadata(messageId, project.id, usageMeta).catch(() => undefined);
@@ -725,10 +737,6 @@ export async function runAgent(input: {
     });
   }
 
-  /**
-   * Verifies that if Drizzle schema tables exist in source code, they are pushed to live PostgreSQL.
-   * Returns an error message if schema push failed and needs agent repair.
-   */
   async function verifyCloudDatabaseMigrations(): Promise<string | null> {
     if (!cloudState.enabled || !decryptedSecrets.DATABASE_URL) return null;
 
@@ -747,32 +755,7 @@ export async function runAgent(input: {
     const expectedTables = extractPgTableNamesFromSchemaSource(schemaSource);
     if (!expectedTables.length) return null;
 
-    const liveTables = await inspectProjectTables(decryptedSecrets.DATABASE_URL).catch(() => []);
-    const liveTableNames = new Set(liveTables.map((t) => t.name));
-    const missingTables = expectedTables.filter((name) => !liveTableNames.has(name));
-    if (missingTables.length === 0) return null;
-
-    const configCheck = await sandbox.process.executeCommand(
-      "test -f drizzle.config.ts -o -f drizzle.config.mjs -o -f drizzle.config.js",
-      projectRoot,
-      undefined,
-      10,
-    );
-    if (configCheck.exitCode !== 0) {
-      return `Your schema defines PostgreSQL tables (${missingTables.join(", ")}) that do not exist in the live Cloud Database yet, and \`drizzle.config.ts\` is missing. Create \`drizzle.config.ts\` (loading \`.env.local\`) and run \`npx drizzle-kit generate && npx drizzle-kit push --force\`.`;
-    }
-
-    await syncProjectEnv(project).catch(() => undefined);
-    await emit({ type: "status", label: "Applying Cloud Database schema" });
-    const pushCmd = "npx drizzle-kit push --force";
-    const pushEntry = await terminal.start(pushCmd, "system");
-    const pushRes = await sandbox.process.executeCommand(pushCmd, projectRoot, { CI: "1" }, 120);
-    await terminal.end(pushEntry, { exitCode: pushRes.exitCode, output: pushRes.result, failed: pushRes.exitCode !== 0 });
-
-    if (pushRes.exitCode !== 0) {
-      return `\`npx drizzle-kit push --force\` failed while syncing tables (${missingTables.join(", ")}):\n${pushRes.result.slice(-3000)}\nFix the schema or \`drizzle.config.ts\` (ensure \`if (existsSync(".env.local")) process.loadEnvFile(".env.local");\` is present and \`schema.ts\` has no \`import "server-only"\`), or execute idempotent \`CREATE TABLE IF NOT EXISTS\` SQL via \`neon_database({ action: "run_sql" })\` and verify with \`neon_database({ action: "inspect_schema" })\`.`;
-    }
-    return null;
+    return checkSchemaTables(expectedTables, () => inspectProjectTables(decryptedSecrets.DATABASE_URL));
   }
 
   /**
@@ -858,212 +841,255 @@ export async function runAgent(input: {
 
   const loopGuard = createAgentLoopGuard();
   const unresolvedErrors: string[] = [];
+  if (resume) {
+    // Keep the current system instructions. Restore only complete user/assistant/tool
+    // exchanges and recheck the live preview instead of trusting old health flags.
+    messages = [messages[0], ...resume.messages];
+    usedTools.push(...resume.usedTools);
+    activitySequence = resume.activitySequence;
+    runActivity.splice(0, runActivity.length, ...resume.activity);
+    terminal.commands.push(...resume.commands);
+    Object.assign(terminal.stats, resume.stats);
+    for (const path of resume.changedPaths) changedPaths.add(path);
+    for (const change of resume.fileChanges) fileChanges.set(change.path, change);
+    totalPromptTokens = resume.totalPromptTokens;
+    totalCachedPromptTokens = resume.totalCachedPromptTokens;
+    totalCompletionTokens = resume.totalCompletionTokens;
+    modelTurnsExecuted = resume.modelTurnsExecuted;
+    completionNudges = resume.completionNudges;
+    designGuideRead = resume.designGuideRead;
+    maxAgentTurns = resume.maxAgentTurns;
+    unresolvedErrors.push(...resume.unresolvedErrors);
+    await emit({ type: "status", label: `Resuming from saved turn ${resume.nextTurn}` });
+  }
+
+  async function saveTurn(nextTurn: number, pendingCalls?: AccumulatedToolCall[]) {
+    if (!input.checkpoint) return;
+    const payload = sealTurn(runMetricId, {
+      sandboxId: sandbox.id, nextTurn, pendingCalls, elapsedMs: Date.now() - runStartedAt, maxAgentTurns,
+      messages: messages.slice(1), changedPaths: [...changedPaths], fileChanges: [...fileChanges.values()],
+      usedTools, activitySequence, activity: runActivity.slice(-100),
+      commands: terminal.commands, stats: terminal.stats,
+      totalPromptTokens, totalCachedPromptTokens, totalCompletionTokens, modelTurnsExecuted,
+      completionNudges, designGuideRead, unresolvedErrors: unresolvedErrors.slice(-6),
+    });
+    await input.checkpoint("ready", payload);
+  }
+
   let turnsSinceLastCompaction = 0;
   let lastToolResultChars = 0;
   runPerformance.enterStage("agent");
   try {
   let completedNaturally = false;
-  for (let turn = 0; turn < maxAgentTurns; turn += 1) {
+  for (let turn = resume?.nextTurn ?? 0; turn < maxAgentTurns; turn += 1) {
+    const pending = turn === resume?.nextTurn ? resume.pendingCalls : undefined;
+    if (!pending) await saveTurn(turn);
     const elapsedBeforeTurnMs = Date.now() - runStartedAt;
     if (boundedAgentEnabled && !security && !planMode && turn > 0 && elapsedBeforeTurnMs >= buildTimeBudget.hardStopMs) {
       break;
     }
-    const estimatedChars = approximateMessageChars(messages);
-    if (
-      contextCompactionEnabled
-      && shouldCompactContext({
-        turn,
-        turnsSinceLastCompaction,
-        estimatedChars,
-        lastToolResultChars,
-      })
-    ) {
-      runPerformance.recordContextRefresh();
-      messages[0] = { role: "system", content: computeSystemPromptContent() };
-      const verifiedChecks: string[] = [];
-      if (productionBuildPassed) verifiedChecks.push("Production build (`npm run build`) passed");
-      if (previewReady) verifiedChecks.push("Live preview URL verified healthy on port 3000");
-      if (runtimeVerifiedClean) verifiedChecks.push("Runtime route probes and server logs verified clean");
-      messages = compactAgentMessages(
-        messages,
-        {
-          originalPrompt: prompt,
-          mode: runMode,
-          changedFiles: [...changedPaths].slice(-80).map((filePath) => ({ path: filePath })),
-          unresolvedErrors: unresolvedErrors.slice(-6),
-          verifiedChecks,
-        },
-        4,
-      );
-      turnsSinceLastCompaction = 0;
-      lastToolResultChars = 0;
-      await emit({ type: "status", label: security ? "Compacting review context" : "Compacting build context" });
-    } else if (!contextCompactionEnabled && shouldRefreshAgentContext(turn)) {
-      runPerformance.recordContextRefresh();
-      const changedFiles = [...changedPaths];
-      messages[0] = { role: "system", content: computeSystemPromptContent() };
-      messages = [
-        messages[0],
-        {
-          role: "user",
-          content: [
-            security
-              ? "Continue the current security task from the repository files already present in the sandbox."
-              : "Continue the current build from the files already present in the sandbox.",
-            `Original request: ${prompt}`,
-            changedFiles.length
-              ? `Files changed so far: ${changedFiles.slice(-80).join(", ")}`
-              : "No file changes have been recorded yet.",
-            security
-              ? "Continue the security review from what you have already inspected without re-reading covered files. Complete any remaining review stages, skeptical verification, and coverage checks, then finish with the evidence-gated report."
-              : "Re-inspect only the files needed for the remaining work. Do not recreate or overwrite working features unnecessarily.",
-            ...(security ? [] : ["Finish the requested app, run its full production build and fix every build failure, then start or repair the server on 0.0.0.0:3000, inspect the preview and console, and call get_preview_url."]),
-          ].join("\n\n"),
-        },
-      ];
-      completionNudges = 0;
-      turnsSinceLastCompaction = 0;
-      await emit({ type: "status", label: security ? "Continuing with a focused review context" : "Continuing with a focused build context" });
-    }
-    turnsSinceLastCompaction += 1;
-
-    if (boundedAgentEnabled && cloudState.enabled && inferredCloudCount === 0) {
-      const fullstackBudget = resolveAdaptiveTurnBudget({
-        mode: runMode,
-        prompt,
-        isNewProject: isNewProjectBuild,
-        cloudFeaturesCount: 1,
-        hasVisualSelections: input.visualSelections.length > 0,
-        isErrorRepair: promptAlreadyContainsErrors,
-      }).hardBudget;
-      if (fullstackBudget > maxAgentTurns) {
-        maxAgentTurns = fullstackBudget;
-      }
-      buildTimeBudget = resolveBuildTimeBudget("fullstack_new", getBuildTimeBudgetMs());
-    }
-
-    const turnsRemaining = maxAgentTurns - turn;
-    const msRemaining = Math.max(0, buildTimeBudget.hardStopMs - elapsedBeforeTurnMs);
-    if (
-      boundedAgentEnabled
-      && !security
-      && !planMode
-      && !productionBuildPassed
-      && !wrapUpNudgeSent
-      && (
-        (maxAgentTurns >= 8 && turn === maxAgentTurns - 4)
-        || (turn > 0 && elapsedBeforeTurnMs >= buildTimeBudget.softWrapUpMs)
-      )
-    ) {
-      wrapUpNudgeSent = true;
-      const secsRemaining = Math.max(20, Math.round(msRemaining / 1_000));
-      messages.push({
-        role: "user",
-        content: `[Build budget] About ${secsRemaining}s and ${turnsRemaining} turns remain to deliver the first working version on time. Finish any remaining core files in one parallel batch now, run one clean production build (\`rm -rf .next && npm run build\`), verify the live preview is healthy, and provide your concise completion summary.`,
-      });
-    }
-
     const planTools = getPlanTools();
     const planToolNames = new Set(planTools.map((tool) => tool.function.name));
-    const buildTools = [
-      ...agentTools,
-      ...interactiveTools,
-      ...(cloudState.enabled ? cloudProviderTools : []),
-      ...(repository ? [githubTool] : []),
-    ];
-    const createStream = async (signal: AbortSignal, reduceReasoning: boolean) => {
-      const request = (disableReasoning: boolean) => client.chat.completions.create(
-        {
-          model: process.env.OPENAI_MODEL!,
+    let calls = pending ?? [];
+    let content = "";
+    if (!pending) {
+      const estimatedChars = approximateMessageChars(messages);
+      if (
+        contextCompactionEnabled
+        && shouldCompactContext({
+          turn,
+          turnsSinceLastCompaction,
+          estimatedChars,
+          lastToolResultChars,
+        })
+      ) {
+        runPerformance.recordContextRefresh();
+        messages[0] = { role: "system", content: computeSystemPromptContent() };
+        const verifiedChecks: string[] = [];
+        if (productionBuildPassed) verifiedChecks.push("Production build (`npm run build`) passed");
+        if (previewReady) verifiedChecks.push("Live preview URL verified healthy on port 3000");
+        if (runtimeVerifiedClean) verifiedChecks.push("Runtime route probes and server logs verified clean");
+        messages = compactAgentMessages(
           messages,
-          tools: security ? securityTools : planMode ? planTools : buildTools,
-          tool_choice: "auto",
-          ...(disableReasoning ? { reasoning_effort: "none" as const } : {}),
-          stream: true,
-          ...(streamUsageOptionsSupported ? { stream_options: { include_usage: true } } : {}),
-          temperature: 0.2,
-        },
-        { signal },
-      );
-
-      if (!reduceReasoning || !supportsReasoningFallback) return request(false);
-      try {
-        return await request(true);
-      } catch (error) {
-        if (!(error instanceof OpenAI.APIError) || ![400, 422].includes(error.status ?? 0)
-          || !/reasoning/i.test(error.message)) throw error;
-        supportsReasoningFallback = false;
-        return request(false);
-      }
-    };
-
-    const modelTurnStartedAt = Date.now();
-    const modelMessageChars = approximateMessageChars(messages);
-    const bounded = boundedAgentEnabled && !security;
-    const runTurn = () => streamModelTurnWithRetry({
-      createStream,
-      onStatus: (label) => emit({ type: "status", label }),
-      onAttempt: () => runPerformance.recordModelAttempt(),
-      onDiagnostic: (metrics) => console.info("agent.model_stream", { projectId: project.id, turn, ...metrics }),
-      turnTimeoutMs: bounded ? buildTimeBudget.maxTurnTimeoutMs : undefined,
-      extendedTurnTimeoutMs: !planMode && !security ? 180_000 : undefined,
-      deadlineMs: bounded && !planMode ? runStartedAt + buildTimeBudget.hardStopMs + 15_000 : undefined,
-    });
-    const turnResult = await runPerformance.withStage("model", async () => {
-      try {
-        return await runTurn();
-      } catch (error) {
-        const errMsg = error instanceof Error ? error.message : "";
-        if (streamUsageOptionsSupported && /stream_options|include_usage|unknown field|extra_forbidden|unrecognized/i.test(errMsg)) {
-          streamUsageOptionsSupported = false;
-          return await runTurn();
-        } else if (nativeFilePartsEnabled && turn === 0 && isNativeFileCompatibilityError(error)) {
-          nativeFilePartsEnabled = false;
-          messages[currentUserMessageIndex] = {
+          {
+            originalPrompt: prompt,
+            mode: runMode,
+            changedFiles: [...changedPaths].slice(-80).map((filePath) => ({ path: filePath })),
+            unresolvedErrors: unresolvedErrors.slice(-6),
+            verifiedChecks,
+          },
+          4,
+        );
+        turnsSinceLastCompaction = 0;
+        lastToolResultChars = 0;
+        await emit({ type: "status", label: security ? "Compacting review context" : "Compacting build context" });
+      } else if (!contextCompactionEnabled && shouldRefreshAgentContext(turn)) {
+        runPerformance.recordContextRefresh();
+        const changedFiles = [...changedPaths];
+        messages[0] = { role: "system", content: computeSystemPromptContent() };
+        messages = [
+          messages[0],
+          {
             role: "user",
-            content: buildMultimodalUserContent(effectivePrompt, stagedAttachments, {
-              includeNativeFiles: false,
-              visualSelections: input.visualSelections,
-            }),
-          };
-          await emit({ type: "status", label: "Opening attachments in compatibility mode" });
-          return await runTurn();
-        } else {
-          throw error;
-        }
+            content: [
+              security
+                ? "Continue the current security task from the repository files already present in the sandbox."
+                : "Continue the current build from the files already present in the sandbox.",
+              `Original request: ${prompt}`,
+              changedFiles.length
+                ? `Files changed so far: ${changedFiles.slice(-80).join(", ")}`
+                : "No file changes have been recorded yet.",
+              security
+                ? "Continue the security review from what you have already inspected without re-reading covered files. Complete any remaining review stages, skeptical verification, and coverage checks, then finish with the evidence-gated report."
+                : "Re-inspect only the files needed for the remaining work. Do not recreate or overwrite working features unnecessarily.",
+              ...(security ? [] : ["Finish the requested app, run its full production build and fix every build failure, then start or repair the server on 0.0.0.0:3000, inspect the preview and console, and call get_preview_url."]),
+            ].join("\n\n"),
+          },
+        ];
+        completionNudges = 0;
+        turnsSinceLastCompaction = 0;
+        await emit({ type: "status", label: security ? "Continuing with a focused review context" : "Continuing with a focused build context" });
       }
-    });
+      turnsSinceLastCompaction += 1;
 
-    const { content, calls, usage } = turnResult;
-    modelTurnsExecuted += 1;
-    const toolArgChars = calls.reduce((acc, c) => acc + c.function.name.length + c.function.arguments.length, 0);
-    const turnPromptTokens = usage?.promptTokens ?? estimateTokensFromChars(modelMessageChars);
-    const turnCompletionTokens = usage?.completionTokens ?? estimateTokensFromChars(content.length + toolArgChars);
-    totalPromptTokens += turnPromptTokens;
-    totalCachedPromptTokens += usage?.cachedPromptTokens ?? 0;
-    totalCompletionTokens += turnCompletionTokens;
-    runPerformance.recordModelTurn({
-      durationMs: Date.now() - modelTurnStartedAt,
-      messageChars: modelMessageChars,
-      promptTokens: turnPromptTokens,
-      cachedPromptTokens: usage?.cachedPromptTokens ?? 0,
-      completionTokens: turnCompletionTokens,
-      toolCalls: calls.length,
-    });
+      if (boundedAgentEnabled && cloudState.enabled && inferredCloudCount === 0) {
+        const fullstackBudget = resolveAdaptiveTurnBudget({
+          mode: runMode,
+          prompt,
+          isNewProject: isNewProjectBuild,
+          cloudFeaturesCount: 1,
+          hasVisualSelections: input.visualSelections.length > 0,
+          isErrorRepair: promptAlreadyContainsErrors,
+        }).hardBudget;
+        if (fullstackBudget > maxAgentTurns) {
+          maxAgentTurns = fullstackBudget;
+        }
+        buildTimeBudget = resolveBuildTimeBudget("fullstack_new", getBuildTimeBudgetMs());
+      }
 
-    messages.push({
-      role: "assistant",
-      content: content || null,
-      ...(calls.length
-        ? {
-            tool_calls: calls.map((call) => ({
-              id: call.id,
-              type: "function" as const,
-              function: call.function,
-            })),
+      const turnsRemaining = maxAgentTurns - turn;
+      const msRemaining = Math.max(0, buildTimeBudget.hardStopMs - elapsedBeforeTurnMs);
+      if (
+        boundedAgentEnabled
+        && !security
+        && !planMode
+        && !productionBuildPassed
+        && !wrapUpNudgeSent
+        && (
+          (maxAgentTurns >= 8 && turn === maxAgentTurns - 4)
+          || (turn > 0 && elapsedBeforeTurnMs >= buildTimeBudget.softWrapUpMs)
+        )
+      ) {
+        wrapUpNudgeSent = true;
+        const secsRemaining = Math.max(20, Math.round(msRemaining / 1_000));
+        messages.push({
+          role: "user",
+          content: `[Build budget] About ${secsRemaining}s and ${turnsRemaining} turns remain to deliver the first working version on time. Finish any remaining core files in one parallel batch now, run one clean production build (\`rm -rf .next && npm run build\`), verify the live preview is healthy, and provide your concise completion summary.`,
+        });
+      }
+
+      const buildTools = [
+        ...agentTools,
+        ...interactiveTools,
+        ...(cloudState.enabled ? cloudProviderTools : []),
+        ...(repository ? [githubTool] : []),
+      ];
+      const createStream = async (signal: AbortSignal, reduceReasoning: boolean) => {
+        const request = (disableReasoning: boolean) => client.chat.completions.create(
+          {
+            model: process.env.OPENAI_MODEL!,
+            messages,
+            tools: security ? securityTools : planMode ? planTools : buildTools,
+            tool_choice: "auto",
+            ...(disableReasoning ? { reasoning_effort: "none" as const } : {}),
+            stream: true,
+            ...(streamUsageOptionsSupported ? { stream_options: { include_usage: true } } : {}),
+            temperature: 0.2,
+          },
+          { signal },
+        );
+
+        if (!reduceReasoning || !supportsReasoningFallback) return request(false);
+        try {
+          return await request(true);
+        } catch (error) {
+          if (!(error instanceof OpenAI.APIError) || ![400, 422].includes(error.status ?? 0)
+            || !/reasoning/i.test(error.message)) throw error;
+          supportsReasoningFallback = false;
+          return request(false);
+        }
+      };
+
+      const modelTurnStartedAt = Date.now();
+      const modelMessageChars = approximateMessageChars(messages);
+      const bounded = boundedAgentEnabled && !security;
+      const runTurn = () => streamModelTurnWithRetry({
+        createStream,
+        onStatus: (label) => emit({ type: "status", label }),
+        onAttempt: () => runPerformance.recordModelAttempt(),
+        onDiagnostic: (metrics) => console.info("agent.model_stream", { projectId: project.id, turn, ...metrics }),
+        turnTimeoutMs: bounded ? buildTimeBudget.maxTurnTimeoutMs : undefined,
+        extendedTurnTimeoutMs: !planMode && !security ? 180_000 : undefined,
+        deadlineMs: bounded && !planMode ? runStartedAt + buildTimeBudget.hardStopMs + 15_000 : undefined,
+      });
+      const turnResult = await runPerformance.withStage("model", async () => {
+        try {
+          return await runTurn();
+        } catch (error) {
+          const errMsg = error instanceof Error ? error.message : "";
+          if (streamUsageOptionsSupported && /stream_options|include_usage|unknown field|extra_forbidden|unrecognized/i.test(errMsg)) {
+            streamUsageOptionsSupported = false;
+            return await runTurn();
+          } else if (nativeFilePartsEnabled && turn === 0 && isNativeFileCompatibilityError(error)) {
+            nativeFilePartsEnabled = false;
+            messages[currentUserMessageIndex] = {
+              role: "user",
+              content: buildMultimodalUserContent(effectivePrompt, stagedAttachments, {
+                includeNativeFiles: false,
+                visualSelections: input.visualSelections,
+              }),
+            };
+            await emit({ type: "status", label: "Opening attachments in compatibility mode" });
+            return await runTurn();
+          } else {
+            throw error;
           }
-        : {}),
-    });
+        }
+      });
+
+      const { usage } = turnResult;
+      content = turnResult.content;
+      calls = turnResult.calls;
+      modelTurnsExecuted += 1;
+      const toolArgChars = calls.reduce((acc, c) => acc + c.function.name.length + c.function.arguments.length, 0);
+      const turnPromptTokens = usage?.promptTokens ?? estimateTokensFromChars(modelMessageChars);
+      const turnCompletionTokens = usage?.completionTokens ?? estimateTokensFromChars(content.length + toolArgChars);
+      totalPromptTokens += turnPromptTokens;
+      totalCachedPromptTokens += usage?.cachedPromptTokens ?? 0;
+      totalCompletionTokens += turnCompletionTokens;
+      runPerformance.recordModelTurn({
+        durationMs: Date.now() - modelTurnStartedAt,
+        messageChars: modelMessageChars,
+        promptTokens: turnPromptTokens,
+        cachedPromptTokens: usage?.cachedPromptTokens ?? 0,
+        completionTokens: turnCompletionTokens,
+        toolCalls: calls.length,
+      });
+
+      messages.push({
+        role: "assistant",
+        content: content || null,
+        ...(calls.length
+          ? {
+              tool_calls: calls.map((call) => ({
+                id: call.id,
+                type: "function" as const,
+                function: call.function,
+              })),
+            }
+          : {}),
+      });
+    }
 
     if (!calls.length) {
       if (!security && !planMode && turn < maxAgentTurns - 1) {
@@ -1072,7 +1098,7 @@ export async function runAgent(input: {
           messages.push({
             role: "user",
             content:
-              "The task is not complete yet. Continue using tools: verify the files are in the project root, install dependencies, ensure any database schema is pushed (`npx drizzle-kit push --force`), run the full production build (`npm run build`) and fix it until it exits successfully, then start the development server on 0.0.0.0:3000, confirm zero runtime errors with `read_preview_console`, and call `get_preview_url`.",
+              "The task is not complete yet. Continue using tools: verify the files are in the project root, install dependencies, review generated migration SQL before applying approved migrations (`npx drizzle-kit migrate`), run the full production build (`npm run build`) and fix it until it exits successfully, then start the development server on 0.0.0.0:3000, confirm zero runtime errors with `read_preview_console`, and call `get_preview_url`.",
           });
           continue;
         }
@@ -1117,7 +1143,7 @@ export async function runAgent(input: {
           designVerificationNudgeSent = true;
           const missing = [
             ...(!designGuideRead ? ["read the most relevant internal design guide"] : []),
-            ...(!frontendPreviewInspected ? ["inspect the rendered key routes with `inspect_preview`"] : []),
+            ...(!frontendPreviewInspected ? ["inspect the rendered key routes with `inspect_preview` and disclose any unavailable browser checks"] : []),
           ];
           messages.push({
             role: "user",
@@ -1435,7 +1461,7 @@ export async function runAgent(input: {
           if (boundedAgentEnabled && previewCheck.warning) {
             result.output = `${result.output}\n\n[Loop guard] ${previewCheck.warning}`;
           }
-          frontendPreviewInspected = true;
+          frontendPreviewInspected = result.browserVerified === true;
         }
         if (["write_file", "edit_file", "batch_edit_files", "move_file", "delete_file"].includes(call.function.name)) {
           for (const touched of result.changedPaths ?? []) {
@@ -1604,34 +1630,17 @@ export async function runAgent(input: {
       };
     };
 
-    const orderedToolMessages: Array<ChatCompletionMessageParam | undefined> = new Array(calls.length);
-    if (turnPausesForUser || !boundedAgentEnabled) {
-      for (let idx = 0; idx < calls.length; idx += 1) {
-        orderedToolMessages[idx] = await executeSingleCall(calls[idx]);
-      }
-    } else {
-      const batches = partitionToolCallBatches(calls);
-      for (const batch of batches) {
-        if (batch.mode === "serial" || batch.items.length <= 1) {
-          for (const item of batch.items) {
-            orderedToolMessages[item.index] = await executeSingleCall(item.call);
-          }
-        } else {
-          const batchResults = await Promise.all(
-            batch.items.map(async (item) => ({
-              index: item.index,
-              message: await executeSingleCall(item.call),
-            })),
-          );
-          for (const res of batchResults) {
-            orderedToolMessages[res.index] = res.message;
-          }
-        }
-      }
-    }
-    for (const toolMessage of orderedToolMessages) {
-      if (toolMessage) messages.push(toolMessage);
-    }
+    await executeToolWaves({
+      calls,
+      serial: turnPausesForUser || !boundedAgentEnabled,
+      dispatch: executeSingleCall,
+      beforeEffect: async () => { await input.checkpoint?.("executing", null); },
+      commit: async (results, remaining) => {
+        messages.push(...results);
+        // Approval decisions and pending questions must never be inferred after a restart.
+        if (remaining.length && !turnPausesForUser && !security) await saveTurn(turn, remaining);
+      },
+    });
 
     if (pendingRequest) {
       finalContent = content.trim();
@@ -1639,6 +1648,7 @@ export async function runAgent(input: {
     }
   }
 
+  await input.checkpoint?.("finalizing", null);
   if (pendingRequest) {
     return finishWithQuestions(pendingRequest);
   }
@@ -1740,7 +1750,8 @@ export async function runAgent(input: {
     devServerFreshSinceLastBuild = true;
   }
   if (cloudState.enabled) {
-    await verifyCloudDatabaseMigrations().catch(() => null);
+    const issue = await verifyCloudDatabaseMigrations();
+    if (issue) throw new Error(issue);
   }
   if (changedPaths.size > 0 && !devServerFreshSinceLastBuild) {
     await runPerformance.withStage("preview", async () => {
@@ -1921,8 +1932,8 @@ export async function runAgent(input: {
       if (modelTurnsExecuted > 0) {
         await chargeRunCredits(null, Date.now() - runStartedAt).catch(() => undefined);
       } else if (reservedHold > 0) {
+        await releaseHold();
         creditsSettled = true;
-        await refundReservedCredits(project.ownerId, reservedHold).catch(() => undefined);
       }
     }
     await persistRunMetric("error", null, runErrorCategory(runError));

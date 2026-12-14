@@ -82,7 +82,7 @@ export function CloudStoragePanel({
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(payload.error ?? "Could not load Cognix Cloud Storage.");
+        throw new Error(payload.error ?? "Could not load Curator Cloud Storage.");
       }
       return payload as StorageOverviewPayload;
     },
@@ -102,7 +102,7 @@ export function CloudStoragePanel({
       })
       .catch((err) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : "Could not load Cognix Cloud Storage.");
+        setError(err instanceof Error ? err.message : "Could not load Curator Cloud Storage.");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -120,7 +120,7 @@ export function CloudStoragePanel({
       setData(payload);
       if (payload.selectedBucket) setSelectedBucket(payload.selectedBucket);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load Cognix Cloud Storage.");
+      setError(err instanceof Error ? err.message : "Could not load Curator Cloud Storage.");
     } finally {
       setLoading(false);
     }
@@ -230,7 +230,7 @@ export function CloudStoragePanel({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="cloud-storage-heading" className="text-lg font-semibold tracking-tight text-white">
-            Cognix Cloud Storage
+            Curator Cloud Storage
           </h2>
           <p className="mt-1 text-[13px] text-white/55">
             Managed object storage buckets with scoped credentials, 24h signed links, and CDN delivery.
@@ -694,7 +694,7 @@ export function CloudStoragePanel({
       ) : null}
 
       <div className="rounded-lg border border-white/10 bg-white/[0.02] p-4">
-        <h3 className="text-[13px] font-medium text-white">Ask Cognix to integrate Storage</h3>
+        <h3 className="text-[13px] font-medium text-white">Ask Curator to integrate Storage</h3>
         <p className="mt-1 text-[12px] text-white/45">
           Pick a workflow to insert into the chat composer.
         </p>

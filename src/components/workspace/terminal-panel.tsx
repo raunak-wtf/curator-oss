@@ -105,7 +105,7 @@ export function TerminalPanel({
               </button>
             </div>
           ) : (
-            <span className="text-white/30">· commands Cognix runs in your sandbox</span>
+            <span className="text-white/30">· commands Curator runs in your sandbox</span>
           )}
         </div>
 
@@ -172,7 +172,7 @@ export function TerminalPanel({
             <TerminalSquare className="size-5 text-white/30" aria-hidden="true" />
             <p className="text-[13px] font-medium text-white/70">No commands yet</p>
             <p className="max-w-xs text-[12px] leading-5 text-white/40">
-              Commands appear here when Cognix installs packages, runs builds, or starts your app. Send a prompt to start a build.
+              Commands appear here when Curator installs packages, runs builds, or starts your app. Send a prompt to start a build.
             </p>
           </div>
         ) : (
@@ -197,7 +197,7 @@ export function TerminalPanel({
                     ) : null}
                     <span className={status.className}>{status.label}</span>
                     {!entry.running ? <span>· {formatDuration(status.label === "Running" ? 0 : entry.durationMs)}</span> : null}
-                    {entry.source === "system" ? <span>· run by Cognix</span> : null}
+                    {entry.source === "system" ? <span>· run by Curator</span> : null}
                   </p>
                 </li>
               );

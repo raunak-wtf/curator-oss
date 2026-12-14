@@ -73,7 +73,7 @@ Turn a prompt into an editable full-stack app with live previews, managed cloud 
 
 ---
 
-**Curator**, also named **Cognix** in the codebase, is a self-hostable prompt-to-app platform. Describe a landing page, dashboard, or full-stack product, then refine it in a workspace with chat, source files, terminal output, a live preview, and visual editing.
+**Curator** (legacy internal name **Cognix**) is a self-hostable prompt-to-app platform. Describe a landing page, dashboard, or full-stack product, then refine it in a workspace with chat, source files, terminal output, a live preview, and visual editing.
 
 Customer apps run inside isolated Daytona sandboxes. The builder manages project state, identity, provider credentials, GitHub sync, publishing, and optional Temporal execution. Cloud services are enabled with user approval when an app needs them.
 
@@ -89,7 +89,7 @@ Customer apps run inside isolated Daytona sandboxes. The builder manages project
 ## Contents
 
 - [Technology stack](#technology-stack)
-- [Feature comparison](#feature-comparison-curator--cognix-vs-lovable--v0)
+- [Feature comparison](#feature-comparison-curator-vs-lovable--v0)
 - [Core capabilities](#core-capabilities-in-detail)
 - [Architecture](#architecture)
 - [Local setup](#local-setup)
@@ -129,12 +129,12 @@ The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Nex
 
 ---
 
-## Feature Comparison: Curator / Cognix vs. Lovable & v0
+## Feature Comparison: Curator vs. Lovable & v0
 
 <details>
 <summary>Expand the feature comparison</summary>
 
-| Feature | Curator / Cognix | Lovable | v0 (Vercel) | How Curator Implements It |
+| Feature | Curator | Lovable | v0 (Vercel) | How Curator Implements It |
 | :--- | :---: | :---: | :---: | :--- |
 | **Prompt-to-App** | **Yes** | Yes | Yes | Multi-turn streaming agent (`Build`, `Plan`, and `Security` modes) in `src/lib/ai/runner.ts` |
 | **Native Design Intelligence** | **Yes (Automatic)** | Yes | Yes | Contextual design blueprints, six integrated design methods, versioned frontend scaffold, rendered critique/refinement gate, responsive and state-quality checks |
@@ -143,10 +143,10 @@ The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Nex
 | **Live Preview** | **Yes + Access Control** | Yes | Yes | Wildcard `<adj>-<noun>-<id8>.<domain>` HTTPS subdomains, Desktop/Tablet/Phone stage, auto-sleep leases |
 | **File Management** | **Yes** | Yes | Yes | `@pierre/trees` explorer, `@pierre/diffs` split/unified diff viewer, live editor, `.tar.gz` clean export |
 | **Image & Multimodal Inputs** | **Yes** | Yes | Yes | Up to 10 vision images + PDF, Markdown, JSON & text staged in private GCS & sandbox (`src/lib/storage.ts`) |
-| **Database Provisioning** | **Yes (Built-in)** | Yes (Supabase) | Integrations | **Cognix Cloud Database**: opt-in per-project **Neon PostgreSQL**, Drizzle migrations, branches, snapshots & SQL runner (`src/lib/cloud/neon.ts`) |
-| **Generated-App Authentication** | **Yes (Built-in)** | Yes (Supabase) | Integrations | **Cognix Cloud Auth**: automatic **Better Auth** + Drizzle schema, cross-origin iframe cookies, OAuth, 2FA & live user manager (`src/lib/cloud/better-auth.ts`) |
-| **Managed Object Storage & CDN** | **Yes (Built-in)** | Yes (Supabase) | Blob addon | **Cognix Cloud Storage**: per-project `cx-<id8>-*` S3 buckets (`https://cloud.curator.codes`), public CDN, AWS SigV4 presigning & file browser (`src/lib/cloud/bucketline.ts`) |
-| **Transactional Email** | **Yes (Built-in)** | Via Edge Fn | Integrations | **Cognix Cloud Email**: Resend integration with sender domain verification & non-blocking auth hooks (`src/lib/cloud/resend.ts`) |
+| **Database Provisioning** | **Yes (Built-in)** | Yes (Supabase) | Integrations | **Curator Cloud Database**: opt-in per-project **Neon PostgreSQL**, Drizzle migrations, branches, snapshots & SQL runner (`src/lib/cloud/neon.ts`) |
+| **Generated-App Authentication** | **Yes (Built-in)** | Yes (Supabase) | Integrations | **Curator Cloud Auth**: automatic **Better Auth** + Drizzle schema, email and password login, partitioned iframe cookies and a user manager. Social providers and 2FA require separate app configuration (`src/lib/cloud/better-auth.ts`) |
+| **Managed Object Storage & CDN** | **Yes (Built-in)** | Yes (Supabase) | Blob addon | **Curator Cloud Storage**: per-project `cx-<id8>-*` S3 buckets (`https://cloud.curator.codes`), public CDN, AWS SigV4 presigning & file browser (`src/lib/cloud/bucketline.ts`) |
+| **Transactional Email** | **Yes (Built-in)** | Via Edge Fn | Integrations | **Curator Cloud Email**: Resend integration with sender domain verification & non-blocking auth hooks (`src/lib/cloud/resend.ts`) |
 | **Visual Point-and-Click Editing** | **Yes (Built-in)** | Yes | Varies | Live DOM inspector (`__cognix_visual_edit.js`) for direct style/copy/Tailwind edits + live CSS variable **Theme Studio** (`src/lib/direct-visual-edit.ts`) |
 | **GitHub Integration** | **Yes (Two-Way + Bot)** | Yes | Yes | GitHub OAuth & GitHub App sync, repo creation, branches, push/pull conflict checks, AI commit messages & `<app>[bot]` co-authored commits (`src/lib/github/`) |
 | **One-Click Deployment** | **Yes (Zero-Downtime)** | Yes | Yes | Dedicated production build & runtime on port `3001`, `<slug>.<domain>` URLs, custom domains, On-Demand TLS & scale-to-zero auto-wake |
@@ -179,7 +179,7 @@ The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Nex
   - Every build turn snapshots touched file paths, line additions/deletions, unified/split diffs (`@pierre/diffs`), and supports 1-click rollback (`/api/projects/[projectId]/checkpoints/[messageId]/restore`).
 - **Temporal Durable Execution**:
   - With `COGNIX_TEMPORAL_ENABLED=true`, the API stores an opaque run record, starts a Temporal Workflow, and streams events from an append-only database log. A dropped stream reconnects from its last event cursor; closing or refreshing the browser does not stop the build, and the workspace follows the persisted run to completion.
-  - Prompts, source files, tool output, and provider secrets never enter Temporal history. Workers receive only run IDs and reconstruct authorized context from Cognix storage. Credit settlement uses the run UUID as an idempotency key so Activity replay cannot charge twice.
+  - Prompts, source files, tool output, and provider secrets never enter Temporal history. Workers receive only run IDs and reconstruct authorized context from Curator storage. Credit settlement uses the run UUID as an idempotency key so Activity replay cannot charge twice.
   - Agent runs and production publishing use separate task queues and concurrency limits. The legacy in-process runner remains available as a rollback path while the feature flag is off.
 
 ### Native Design Intelligence & Golden Frontend Scaffold
@@ -188,7 +188,7 @@ The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Nex
   - The blueprint classifies the surface and product family, then establishes a visual north star, composition strategy, semantic color roles, typography, responsive intent, interaction states, and only the relevant lazy-loaded design playbooks.
 - **Six Integrated Design Foundations**:
   - Taste Skill provides primary art direction; Design-to-Code handles visual reference reconstruction; Impeccable drives critique and polish; Anthropic Frontend Design and Theme Factory inform distinctive identity and tokens; Oil UI adds concrete visual directions and fresh-eyes review.
-  - These methods are adapted into Cognix's own internal skill runtime under `src/lib/ai/skills/`; users do not install or manually invoke them, and they are excluded from Security mode.
+  - These methods are adapted into Curator's own internal skill runtime under `src/lib/ai/skills/`; users do not install or manually invoke them, and they are excluded from Security mode.
 - **Versioned Scaffold 2.0.0**:
   - Genuinely new projects receive a deterministic Next.js/Tailwind foundation with Geist, Lucide, semantic light/dark design tokens, focus and coarse-pointer accessibility, reduced-motion behavior, and reusable Button, Field/Input, Skeleton, and Empty State primitives.
   - New apps start with the base frontend scaffold. Database, Better Auth, Storage, and Email are added when the requested features need them and the owner approves Cloud. Static landing pages can go straight to the preview.
@@ -197,19 +197,19 @@ The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Nex
 
 ---
 
-### Cognix Cloud — Zero-Config Backend Infrastructure for Generated Apps
-Users describe apps in plain English without naming ORMs, auth packages, or S3 SDKs. Internal Cloud skills (`src/lib/ai/cloud-skills.ts`) detect backend requirements and ask before turning on the requested services while keeping all provider master keys strictly on the Cognix server:
+### Curator Cloud — Zero-Config Backend Infrastructure for Generated Apps
+Users describe apps in plain English without naming ORMs, auth packages, or S3 SDKs. Internal Cloud skills (`src/lib/ai/cloud-skills.ts`) detect backend requirements and ask before turning on the requested services while keeping all provider master keys strictly on the Curator server:
 
-1. **Cognix Cloud Database (`src/lib/cloud/neon.ts`)**:
+1. **Curator Cloud Database (`src/lib/cloud/neon.ts`)**:
    - Provisions an isolated serverless **Neon PostgreSQL** project when the owner approves Database or Authentication and injects pooled `DATABASE_URL` + unpooled `DIRECT_URL` into `.env.local`.
    - Full platform tooling & UI (`Cloud → Database`): live table/column/row browser, parameterized multi-statement SQL runner, Drizzle migration orchestration, instant copy-on-write **database branches**, schema diffing across branches, custom roles/databases, and point-in-time **snapshots & restores**.
-2. **Cognix Cloud Auth (`src/lib/cloud/better-auth.ts`)**:
+2. **Curator Cloud Auth (`src/lib/cloud/better-auth.ts`)**:
    - Auto-generates `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL`, wires **Better Auth** + Drizzle (`user`, `session`, `account`, `verification` tables) with cross-origin HTTPS partitioned cookies so authentication works seamlessly inside the workspace preview iframe, preview subdomains, and custom domains.
    - Live **Cloud → Users** dashboard to inspect registered app users, verify emails, revoke sessions, and view configured OAuth providers (Google, GitHub) and plugins (2FA, organizations, passkeys).
-3. **Cognix Cloud Storage & CDN (`src/lib/cloud/bucketline.ts`)**:
+3. **Curator Cloud Storage & CDN (`src/lib/cloud/bucketline.ts`)**:
    - Powered by **Bucketline** (`https://cloud.curator.codes`) with cryptographic per-project bucket namespace isolation (`cx-<project8>-*`).
    - Supports **private** buckets (RFC-compliant AWS Signature v4 presigned GET/PUT URLs + CORS-safe same-origin Next.js streaming routes) and **public** buckets (direct edge CDN URLs), 50 MB object limit, credential rotation, folder management, and an interactive **Cloud → Storage** file manager.
-4. **Cognix Cloud Email (`src/lib/cloud/resend.ts`)**:
+4. **Curator Cloud Email (`src/lib/cloud/resend.ts`)**:
    - Connects **Resend** (`RESEND_API_KEY`, `EMAIL_FROM`), inspects verified sending domains in **Cloud → Emails**, and wires non-blocking transactional/verification emails with graceful local fallbacks.
 5. **Encrypted Project Secrets (`src/lib/secrets-crypto.ts`)**:
    - AES-256-GCM encryption at rest (`COGNIX_SECRETS_KEY`) with strict server-side env-name validation (blocking dangerous runtime overrides like `LD_PRELOAD` or `NODE_OPTIONS`) and automatic `.env.local` synchronization into both development (`:3000`) and published (`:3001`) sandbox runtimes.
@@ -276,11 +276,11 @@ flowchart TB
     Proxy["Caddy + vm/edge-proxy.mjs\nor cloudflare/edge-worker.js"]
   end
 
-  subgraph Host["Cognix Control Plane (Next.js 16 App Router)"]
+  subgraph Host["Curator Control Plane (Next.js 16 App Router)"]
     Auth0["Auth0 v4 Session + CSRF Guard"]
     API["Server Route Handlers & Agent Runner"]
     Billing["Dodo Webhooks + Credit Ledger"]
-    CloudMgr["Cognix Cloud Orchestrator\n(Server-Only Provider Keys)"]
+    CloudMgr["Curator Cloud Orchestrator\n(Server-Only Provider Keys)"]
   end
 
   subgraph Durable["Durable Execution (when enabled)"]
@@ -298,7 +298,7 @@ flowchart TB
     Prod["Isolated Published Release (:3001)"]
   end
 
-  subgraph CustomerCloud["Per-App Cognix Cloud Stack"]
+  subgraph CustomerCloud["Per-App Curator Cloud Stack"]
     AppNeon[("Isolated Neon PostgreSQL")]
     AppS3[("Bucketline S3 + CDN\n(cloud.curator.codes)")]
     AppAuth["Better Auth + Resend Email"]
@@ -390,7 +390,7 @@ All secrets remain strictly server-side (`AGENTS.md`). Never expose provider key
 ### Core App, Auth0 & Encryption
 | Variable | Required | Description |
 | :--- | :---: | :--- |
-| `APP_BASE_URL` | Yes | Public URL of the Cognix builder (e.g. `http://localhost:3000` or `https://curator.codes`) |
+| `APP_BASE_URL` | Yes | Public URL of the Curator builder (e.g. `http://localhost:3000` or `https://curator.codes`) |
 | `AUTH0_DOMAIN` | Yes | Auth0 tenant domain (Callback: `{APP_BASE_URL}/auth/callback`) |
 | `AUTH0_CLIENT_ID` | Yes | Auth0 Regular Web Application Client ID |
 | `AUTH0_CLIENT_SECRET` | Yes | Auth0 Regular Web Application Client Secret |
@@ -423,7 +423,7 @@ All secrets remain strictly server-side (`AGENTS.md`). Never expose provider key
 | `GOOGLE_APPLICATION_CREDENTIALS` | Dev Optional | Path to local GCS service-account JSON file |
 | `GOOGLE_STORAGE_CREDENTIALS` | Prod Optional | Single-line JSON service-account credentials |
 
-### Daytona Sandboxes & Cognix Cloud Providers
+### Daytona Sandboxes & Curator Cloud Providers
 | Variable | Required | Description |
 | :--- | :---: | :--- |
 | `DAYTONA_API_KEY` | Yes | Daytona API key for per-project Linux sandboxes |
@@ -450,7 +450,7 @@ The public `/api/health` response exposes this non-sensitive architecture versio
 | Variable | Required | Description |
 | :--- | :---: | :--- |
 | `COGNIX_APPS_DOMAIN` | Recommended | Wildcard apps domain (e.g. `curatorsite.in`) for `<random>.curatorsite.in` previews & `<slug>.curatorsite.in` releases |
-| `COGNIX_APP_HOSTS` | Prod | Comma-separated builder hostnames that always serve Cognix itself |
+| `COGNIX_APP_HOSTS` | Prod | Comma-separated builder hostnames that always serve Curator itself |
 | `COGNIX_DOMAIN_CNAME_TARGET` | Custom Domains | Public CNAME target customers point subdomains at (e.g. `edge.curatorsite.in`) |
 | `COGNIX_DOMAIN_IPV4` | Optional | Public IPv4 address for customer apex/root domain `A` records |
 | `COGNIX_EDGE_SECRET` | Edge Proxy | Shared 32-byte hex secret authenticating `vm/edge-proxy.mjs` / `cloudflare/edge-worker.js` and signing preview grants |
@@ -503,7 +503,7 @@ npm run temporal:worker:dev  # Run workers with source watching
 
 ## Security Architecture
 
-- **Strict Server Boundary**: Database (`src/lib/store.ts`), Daytona sandboxes (`src/lib/daytona.ts`), GCS (`src/lib/storage.ts`), and Cognix Cloud provider keys (`NEON_API_KEY`, `BUCKETLINE_API_KEY`, `DODO_PAYMENTS_API_KEY`, `COGNIX_SECRETS_KEY`) never enter client bundles or customer sandboxes.
+- **Strict Server Boundary**: Database (`src/lib/store.ts`), Daytona sandboxes (`src/lib/daytona.ts`), GCS (`src/lib/storage.ts`), and Curator Cloud provider keys (`NEON_API_KEY`, `BUCKETLINE_API_KEY`, `DODO_PAYMENTS_API_KEY`, `COGNIX_SECRETS_KEY`) never enter client bundles or customer sandboxes.
 - **Verified Identity & CSRF Defense**: Mutating `/api/*` endpoints enforce `Origin` CSRF validation (`src/proxy.ts`); admin access, preview invites, and cross-provider account merges require `email_verified === true`.
 - **Encrypted Secrets & Output Redaction**: Project secrets and GitHub tokens are encrypted at rest with AES-256-GCM, excluded from `.tar.gz` exports and GitHub snapshots at every directory depth, and automatically scrubbed from agent tool outputs and runtime console logs.
 - **Hardened Previews & Uploads**: Host-bound HMAC preview grants (`timingSafeEqual`), `scrypt` passcode hashing with rate limiting, strict upload CSP + `Content-Disposition: attachment` on active document types, and SSRF private/CGNAT/NAT64 IP blocks on preview probes.
@@ -532,6 +532,24 @@ npm run temporal:worker:dev  # Run workers with source watching
 | `benchmarks/` · `scripts/run-benchmarks.mjs` | Build performance measurements and benchmark tooling |
 | `AGENTS.md` · `CONTEXT.md` | Repository conventions and architecture context for contributors and agents |
 
+## Reproduce the reliability checks
+
+After installing the repository dependencies, run `npm test` for local regression tests. These additional checks exercise different boundaries.
+
+| Check | Command | Requirements |
+| --- | --- | --- |
+| Worker restart between calls and during a write | `node --import tsx scripts/test-worker-recovery.mjs` | Temporal CLI on PATH. Starts a local server and separate worker processes. |
+| Embedded signup and session lifecycle | `node --import tsx scripts/test-embedded-auth.mjs` | Install the fixture below. Uses Edge by default or set TEST_BROWSER to an installed Chromium channel such as chrome. |
+| Failed promotion and recovery | `node --env-file=.env.local --import tsx scripts/test-release-recovery.mjs` | A staging Daytona account. Creates and deletes one private sandbox and consumes sandbox time. |
+
+Install the isolated auth fixture without changing the builder's dependencies.
+
+```sh
+npm install --prefix scratch/reliability-test --ignore-scripts better-auth@1.3.7 drizzle-orm@0.44.2 @electric-sql/pglite@0.6.3 playwright-core@1.66.0
+```
+
+To contribute generation evidence, run `node scripts/run-benchmarks.mjs --list`, choose a scenario and record each attempt, including failures. Include the commit, model, scenario ID, setup, timing, tokens and the route and interaction checks performed by the reviewer. Remove private prompts, IDs, URLs and credentials. Set `passed` to a boolean only for evaluated attempts. Omit it for unreviewed runs. Evaluate the resulting JSON array with `node scripts/run-benchmarks.mjs --evaluate runs.json --benchmark marketing-site`. The report separates explicit assessments from worker completion. Reviewer independence requires a documented review process.
+
 ## Contributing
 
 Issues and pull requests are welcome. For a bug report, include reproduction steps, expected behavior, relevant versions, and redacted logs. For a feature proposal, describe the user workflow it improves.
@@ -553,6 +571,7 @@ Curator's internal design guides adapt ideas from these projects. Their source r
 - [Impeccable](https://github.com/pbakaus/impeccable) informs design critique and refinement.
 - [Anthropic Skills](https://github.com/anthropics/skills) provides frontend-design and theme-factory foundations.
 - [Oil UI](https://github.com/oil-oil/oil-ui) informs visual direction and review.
+- [ObsidianUI](https://www.obsidianui.dev/components) informs the on-demand component and motion playbook, including directional actions, image-led rows, accessible media tracks, and reduced-motion behavior.
 
 ## Support the project
 

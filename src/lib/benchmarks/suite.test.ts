@@ -550,7 +550,8 @@ describe("scripts/run-benchmarks.mjs CLI", () => {
         { encoding: "utf8" },
       );
 
-      expect(output).toContain("Pass rate: 100% (1/1)");
+      expect(output).toContain("Reported completed: 1. Unassessed: 1.");
+      expect(output).toContain("Explicit assessment pass rate: n/a");
       expect(output).toContain("timeToFirstPreviewMs: p50 55.0s");
       expect(output).toContain("turns: p50 10 / p95 10");
       expect(output).not.toContain("turns: p50 10ms");

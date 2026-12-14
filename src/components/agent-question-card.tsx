@@ -403,7 +403,7 @@ type CloudRequestCardProps = {
   onDecline: () => void;
 };
 
-/** Asks the user for explicit consent to enable Cognix Cloud before adding database, storage, sign-in, or email. */
+/** Asks the user for explicit consent to enable Curator Cloud before adding database, storage, sign-in, or email. */
 export function CloudRequestCard({ reason, featureLabels, busy, error, onEnable, onDecline }: CloudRequestCardProps) {
   return (
     <div className="mt-3 w-full max-w-88 overflow-hidden rounded-xl border border-white/10 bg-[#232323] shadow-[0_12px_32px_rgba(0,0,0,.35)]">

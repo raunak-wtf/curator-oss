@@ -8,7 +8,7 @@ export type ToolTab = "terminal" | "code" | "cloud" | "git";
 type ToolMeta = { label: string; description: string; icon: ComponentType<{ className?: string }> };
 
 export const TOOL_TABS: Record<ToolTab, ToolMeta> = {
-  terminal: { label: "Terminal", description: "Watch the commands Cognix runs", icon: TerminalSquare },
+  terminal: { label: "Terminal", description: "Watch the commands Curator runs", icon: TerminalSquare },
   code: { label: "Files/Code", description: "Browse and edit project files", icon: FileCode2 },
   cloud: { label: "Cloud", description: "Publish, custom domains, and secrets", icon: Cloud },
   git: { label: "Git Control", description: "Checkpoints, diffs, and restore", icon: GitBranch },

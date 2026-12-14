@@ -377,9 +377,9 @@ export function HomeSidebar({
               </div>
             </details>
           ) : (
-            <Link href="/" className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-[14px] font-semibold text-white" aria-label="Cognix home">
+            <Link href="/" className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-[14px] font-semibold text-white" aria-label="Curator home">
               <Image src="/cognix-logo-192.png" alt="" width={20} height={20} className="size-5 rounded object-contain" />
-              Cognix
+              Curator
             </Link>
           )}
           <button

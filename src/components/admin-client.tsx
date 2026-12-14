@@ -220,7 +220,7 @@ export function AdminClient({ viewer, initialData }: AdminClientProps) {
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[13px] font-medium text-white/80 transition-colors hover:bg-white/[0.08] hover:text-white"
             >
               <ArrowLeft className="size-3.5" aria-hidden="true" />
-              Cognix
+              Curator
             </Link>
             <div className="flex items-center gap-2">
               <Shield className="size-4 text-indigo-300" aria-hidden="true" />

@@ -53,7 +53,7 @@ export function RemixDialog({
         return;
       }
       if (!response.ok) throw new Error(payload.error ?? "Couldn't remix this project. Try again.");
-      toast.success("Remix created. Cognix is copying the code.");
+      toast.success("Remix created. Curator is copying the code.");
       router.push(`/projects/${payload.project.id}`);
     } catch (remixError) {
       setError(remixError instanceof Error ? remixError.message : "Couldn't remix this project. Try again.");
@@ -113,7 +113,7 @@ export function RemixDialog({
               />
               <span>
                 Include chat history
-                <span className="block text-[11.5px] text-white/40">Copies the conversation so Cognix keeps its context.</span>
+                <span className="block text-[11.5px] text-white/40">Copies the conversation so Curator keeps its context.</span>
               </span>
             </label>
           ) : null}

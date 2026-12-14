@@ -201,7 +201,7 @@ export function HomeShell({ viewer, projects = [], initialRepository = null, bil
                 className="size-6 shrink-0 rounded object-contain"
               />
               <span className="truncate">
-                Cognix
+                Curator
                 {mode === "security" && <span className="text-[#38bdf8]"> Security</span>}
               </span>
             </h1>
@@ -372,7 +372,7 @@ export function HomeShell({ viewer, projects = [], initialRepository = null, bil
                   <RepoSelector signedIn={Boolean(viewer)} value={repository} onChange={chooseRepository} />
                 </div>
               ) : (
-                <span className="truncate">Cognix can make mistakes. Check important info.</span>
+                <span className="truncate">Curator can make mistakes. Check important info.</span>
               )}
               <div className="hidden shrink-0 items-center gap-3 sm:flex">
                 <button
