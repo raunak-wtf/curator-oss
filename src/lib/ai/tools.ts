@@ -1,4 +1,4 @@
-import { browserProbe, parseBrowserProbe } from "./browser-probe";
+import { browserProbe, hasPreviewErrorPage, parseBrowserProbe } from "./browser-probe";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import path from "node:path";
@@ -16,7 +16,7 @@ import {
 } from "../daytona";
 import { isProductionBuildCommand } from "./agent-policy";
 import { extractServerErrorsFromLog } from "../preview-console";
-import { appendProjectConsoleLogs, deleteProjectFile, listProjectConsoleLogs, upsertProjectFile, updateProject } from "../store";
+import { appendProjectConsoleLogs, deleteProjectFile, listProjectConsoleLogs, upsertProjectFile } from "../store";
 import type { FileChangeSnapshot, Project } from "../types";
 import { assertBuildModeCommandAllowed, assertBuildModeFileChangeAllowed } from "./cloud-stack-policy";
 
@@ -1127,12 +1127,13 @@ export async function executeAgentTool(
       const status = Number(response.result.match(/^HTTP\/\S+ (\d{3})/)?.[1] ?? 0);
       const html = /^content-type:\s*text\/html/im.test(response.result.split(/\r?\n\r?\n/)[0]);
       if (response.exitCode === 0 && status >= 200 && status < 400 && (html || status >= 300)) {
-        htmlRoute ??= route;
+        if (!htmlRoute || route === "/") htmlRoute = route;
       }
       results.push({
         route,
         exitCode: response.exitCode,
         status,
+        errorPage: html && hasPreviewErrorPage(response.result),
         response: response.result.slice(0, html && status === 200 ? 1800 : 4000),
       });
     }
@@ -1141,12 +1142,14 @@ export async function executeAgentTool(
       root, undefined, 32,
     ).catch(() => null) : null;
     const report = probe?.exitCode === 0 ? parseBrowserProbe(probe.result) : null;
-    const failed = results.some(r => r.exitCode !== 0 || r.status < 200 || r.status >= 400);
-    const browserState = failed || (report && !report.clean) ? "issues" : report ? "clean" : "unavailable";
+    const failedRoutes = results.filter(r => r.errorPage || r.exitCode !== 0 || r.status < 200 || r.status >= 400)
+      .map(({ route, status, errorPage }) => ({ route, status, errorPage }));
+    const browserState = failedRoutes.length || (report && !report.clean) ? "issues" : report ? "clean" : "unavailable";
     return {
       browserVerified: browserState === "clean",
       browserState,
       output: JSON.stringify({
+        failedRoutes,
         browser: report ? { route: htmlRoute, ...report } : "HTTP only. Browser unavailable or navigation failed. Disclose unverified rendering.",
         results,
       }),
@@ -1278,11 +1281,7 @@ export async function executeAgentTool(
     }
     const previewUrl = await getPreviewUrl({ ...project, sandboxId: sandbox.id }, input.port);
     if (!previewUrl) throw new Error("Start the app before requesting a preview.");
-    await updateProject(project.id, project.ownerId, {
-      previewUrl,
-      status: project.publishedAt ? "published" : "ready",
-    });
-    return { output: previewUrl, summary: `Preview is ready on port ${input.port}`, previewUrl };
+    return { output: previewUrl, summary: "Server reachable, pending verification", previewUrl };
   }
 
   throw new Error(`Unknown tool: ${name}`);

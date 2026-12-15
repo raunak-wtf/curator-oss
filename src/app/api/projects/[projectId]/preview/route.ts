@@ -7,7 +7,7 @@ import {
   PREVIEW_OWNER_LEASE_MS,
   signPreviewGrant,
 } from "@/lib/preview-access";
-import { getProject, touchProjectPreviewSession, updateProject } from "@/lib/store";
+import { getProject, touchProjectPreviewSession } from "@/lib/store";
 
 type Context = { params: Promise<{ projectId: string }> };
 
@@ -25,18 +25,15 @@ export async function GET(_request: Request, context: Context) {
     if (!url) {
       return Response.json(
         {
-          error: project.sandboxId
+          incompleteBuild: project.status === "error",
+          error: project.status === "error" ? "No verified preview. Continue the build to repair it." : project.sandboxId
             ? "The preview is still starting. Wait a moment, then refresh it."
             : "Start a build to create the live preview.",
         },
         { status: 409, headers: { "Cache-Control": "no-store" } },
       );
     }
-    const updated = await updateProject(project.id, viewer.id, {
-      previewUrl: url,
-      status: project.status === "published" || project.status === "publishing" ? project.status : "ready",
-    });
-    if (!updated) return notFound();
+    const updated = { ...project, previewUrl: url };
 
     let frameUrl = url;
     try {

@@ -1,3 +1,16 @@
+/** One bounded repair window. Persist its use so worker restarts never reset it. */
+export function repairTurns(used: boolean, elapsed: number, progress: number, stop: number) {
+  return !used && progress > 0 && elapsed - progress <= 60_000 && stop - elapsed >= 15_000 ? 4 : 0;
+}
+
+export function verificationFailure(built: boolean, runtime: boolean, browser: string) {
+  if (!built) return "The production build has not passed.";
+  if (!runtime) return "Live route or server checks have not passed.";
+  if (browser === "issues") return "The browser found problems with the rendered preview.";
+  if (browser !== "clean") return "The browser could not verify the rendered homepage.";
+  return null;
+}
+
 /** Bounded extensions are earned only by recent changes or successful builds. */
 export function buildDeadline(baseMs: number, progressMs: number, passed: boolean) {
   if (progressMs <= 0) return baseMs;
@@ -9,9 +22,18 @@ export function streamPolicy(model: string, remainingMs: number) {
   const slowStart = model.toLowerCase() === "olympus/apex";
   return {
     firstChunkTimeoutMs: slowStart ? 70_000 : 35_000,
+    // Apex can send the role header well before the first tool delta.
+    // Keep the same absolute turn and run deadlines.
+    ...(slowStart ? { chunkStallTimeoutMs: 50_000 } : {}),
     maxAttempts: remainingMs < 40_000 ? 1 : slowStart ? 2 : 3,
     minimumRetryWindowMs: 15_000,
   };
+}
+
+/** Shrink subsequent batches after a provider cutoff, including clean JSON boundaries. */
+export function outputLimitAdvice(argumentChars: number) {
+  const target = Math.max(1200, Math.min(6000, Math.floor(argumentChars * 0.65 / 100) * 100));
+  return `The provider cut off this response. Keep the next batch under about ${target} characters total. Keep successful writes, retry only missing work. Write one small runnable page or component at a time if needed. Split large files into imported components. Send the final build separately if it won't fit.`;
 }
 
 export function unsupportedStreamOptions(model: string, error: unknown) {

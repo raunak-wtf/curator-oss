@@ -1,11 +1,32 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  bufferedCompletion,
   extractStreamingActivityLabel,
   isRetryableModelError,
   ModelStreamTimeoutError,
   streamModelTurnWithRetry,
   type StreamChunkLike,
 } from "./model-stream";
+
+it("recovers an empty stream with one buffered retry preserving function calls and usage", async () => {
+  const modes: boolean[] = [];
+  const result = await streamModelTurnWithRetry({
+    maxAttempts: 2,
+    createStream: async (_, __, previousEmpty) => {
+      modes.push(previousEmpty);
+      if (!previousEmpty) return chunksFromArray([{ choices: [{ delta: {}, finish_reason: "stop" }] }]);
+      return bufferedCompletion({
+        choices: [{ finish_reason: "tool_calls", message: { content: null,
+          tool_calls: ["a", "b"].map(id => ({ id, type: "function", function: { name: "read_file", arguments: "{}" } })),
+        } }],
+        usage: { prompt_tokens: 123, completion_tokens: 14 },
+      });
+    },
+  });
+  expect(modes).toEqual([false, true]);
+  expect(result.calls.map(c => c.id)).toEqual(["a", "b"]);
+  expect(result.usage?.completionTokens).toBe(14);
+});
 
 async function* chunksFromArray(items: StreamChunkLike[], delayMs = 0): AsyncIterable<StreamChunkLike> {
   for (const item of items) {

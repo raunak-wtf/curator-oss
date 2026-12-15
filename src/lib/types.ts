@@ -453,6 +453,8 @@ export type AgentEvent =
   | { type: "approval_resolved"; id: string; decisions: AgentApprovalDecision[] }
   | {
       type: "done";
+      incompleteBuild?: boolean;
+      previousPreview?: boolean;
       messageId: string;
       changedPaths?: string[];
       fileChanges?: FileChangeSnapshot[];

@@ -1,3 +1,4 @@
+import { browserProbe, parseBrowserProbe } from "./ai/browser-probe";
 import { projectAuthOrigins } from "./project-auth-origins";
 import { createStarterImage } from "./scaffold/starter-image";
 import path from "node:path";
@@ -194,6 +195,33 @@ export function buildDevServerCommand(root: string, port = 3000) {
     `if [ -f ${quotedLog} ] && [ "$(wc -c < ${quotedLog} 2>/dev/null || echo 0)" -gt 524288 ]; then tail -c 200000 ${quotedLog} > ${quotedTmp} && mv ${quotedTmp} ${quotedLog}; fi`,
     `(${runLoop}) 2>&1 | tee -a ${quotedLog}`,
   ].join(" && ");
+}
+
+// A dev server can still serve the empty starter or a streamed error with HTTP 200
+// while Next recompiles the first page. Keep HTML inside the sandbox.
+export async function hasGeneratedHomepage(sandbox: Sandbox) {
+  const check = String.raw`
+    (async () => {
+      const signal = AbortSignal.timeout(6000);
+      for (let i = 0; i < 2; i++) {
+        const res = await fetch("http://127.0.0.1:3000/", { signal, redirect: "manual" });
+        if (res.status !== 200 || !res.headers.get("content-type")?.includes("text/html")) return;
+        const html = await res.text();
+        const body = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)?.[1] ?? "";
+        const markup = body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+        if (/__next_error__|NEXT_HTTP_ERROR_FALLBACK|Application error: a client-side exception/.test(markup)) return;
+        if (markup.replace(/<[^>]+>/g, "").trim() || /<(img|svg|video|canvas)\b/i.test(markup)) {
+          console.log("PAGE_READY");
+          return;
+        }
+        if (!i) await new Promise(resolve => setTimeout(resolve, 350));
+      }
+    })().catch(() => {});
+  `;
+  const result = await sandbox.process.executeCommand(
+    "node -e " + shellQuote(check), await getProjectRoot(sandbox), undefined, 8,
+  );
+  return result.exitCode === 0 && result.result.trim() === "PAGE_READY";
 }
 
 export async function getPreviewHealth(sandbox: Sandbox, port = 3000) {
@@ -395,12 +423,27 @@ export async function getPreviewUrl(project: Project, port = 3000) {
   return getVerifiedSignedPreviewUrl(sandbox, port);
 }
 
+// HTTP reachability alone cannot distinguish a blank starter from a working app.
+export async function renderedHomepage(sandbox: Sandbox, root: string) {
+  const result = await sandbox.process.executeCommand(
+    "timeout 28s node -e " + shellQuote(browserProbe) + " http://127.0.0.1:3000/",
+    root, undefined, 32,
+  );
+  return result.exitCode === 0 && parseBrowserProbe(result.result)?.clean === true;
+}
+
 export async function ensurePreviewUrl(project: Project, port = 3000) {
   const sandbox = await getSandbox(project);
   if (!sandbox) return null;
 
+  if (port === 3000 && project.status === "error" && !project.previewUrl) return null;
+  if (port === 3000 && project.status === "error" && !(await getPreviewHealth(sandbox)).healthy) {
+    if (!await recoverVerifiedPreview(sandbox, project, await getProjectRoot(sandbox))) return null;
+  }
   const healthy = await ensureDevServerHealthy(sandbox, project, port);
   if (!healthy) return null;
+  if (port === 3000 && (project.status === "building" || !await hasGeneratedHomepage(sandbox)) &&
+      !await renderedHomepage(sandbox, await getProjectRoot(sandbox))) return null;
 
   let url: string | null = null;
   if (port === 3000 && isDirectPreviewProxyConfigured()) {
@@ -416,12 +459,7 @@ export async function ensurePreviewUrl(project: Project, port = 3000) {
   if (!url) {
     url = await getVerifiedSignedPreviewUrl(sandbox, port);
   }
-  if (url) {
-    await updateProject(project.id, project.ownerId, {
-      previewUrl: url,
-      status: project.status === "published" || project.status === "publishing" ? project.status : "ready",
-    }).catch(() => null);
-  }
+  // Reconnects are read-only. A slow GET must not overwrite a newer checkpoint.
   return url;
 }
 
@@ -497,6 +535,53 @@ async function resumeDevelopmentPreview(sandbox: Sandbox, project: Project, root
     70,
   );
   if (wait.exitCode !== 0) throw new Error("The preview did not become healthy. Check the server logs and retry.");
+}
+
+// A previous URL still points at the mutable workspace. Keep a separate copy
+// outside app/ and the publish directories, including its own dependencies.
+export function verifiedSnapshotCommand(stage: string) {
+  const dest = shellQuote(stage);
+  return [
+    "set -e -o pipefail",
+    "test -s .next/BUILD_ID && test -d node_modules || exit 1",
+    "mkdir -m 700 -- " + dest,
+    "tar --exclude='./.next/cache' --exclude='./.next/dev' --exclude='./node_modules' --exclude='./.git' --exclude='./.env*' --exclude='./.cognix-*' -cf - . | tar -xf - -C " + dest,
+    "cp -a --reflink=auto node_modules " + dest + "/node_modules",
+    "test -s " + dest + "/.next/BUILD_ID",
+    "rm -rf -- ../.curator-prior",
+    "if test -d ../.curator-verified; then mv -T ../.curator-verified ../.curator-prior; fi",
+    "mv -T " + dest + " ../.curator-verified || { mv -T ../.curator-prior ../.curator-verified; exit 1; }",
+    "rm -rf -- ../.curator-prior",
+  ].join("\n");
+}
+
+export async function saveVerifiedPreview(sandbox: Sandbox, root: string) {
+  const stage = "../.curator-stage-" + crypto.randomUUID();
+  const script = verifiedSnapshotCommand(stage);
+  const result = await sandbox.process.executeCommand("bash -c " + shellQuote(script), root, undefined, 90);
+  if (result.exitCode !== 0) {
+    await sandbox.process.executeCommand("rm -rf -- " + shellQuote(stage), root, undefined, 15);
+    return false;
+  }
+  return true;
+}
+
+export async function recoverVerifiedPreview(sandbox: Sandbox, project: Project, root: string) {
+  const saved = path.posix.join(path.posix.dirname(root), ".curator-verified");
+  const exists = await sandbox.process.executeCommand("test -s ../.curator-verified/.next/BUILD_ID", root, undefined, 5);
+  if (exists.exitCode !== 0) return false;
+  await writeProjectEnvFiles(sandbox, project, root, saved);
+  const marker = await sandbox.process.executeCommand("touch ../.curator-recovered", root, undefined, 5);
+  if (marker.exitCode !== 0) return false;
+  await restartDevelopmentPreview(sandbox, project, saved);
+  return renderedHomepage(sandbox, saved);
+}
+
+export async function leaveRecoveredPreview(sandbox: Sandbox, project: Project, root: string) {
+  const marker = await sandbox.process.executeCommand("test -f ../.curator-recovered", root, undefined, 5);
+  if (marker.exitCode !== 0) return;
+  await stopDevelopmentPreview(sandbox, project, root);
+  await sandbox.process.executeCommand("rm -f ../.curator-recovered", root, undefined, 5);
 }
 
 export async function shutdownDevelopmentPreview(project: Project): Promise<{ stoppedSandbox: boolean; pausedServer: boolean }> {
@@ -1190,6 +1275,10 @@ export async function syncProjectEnv(project: Project, options: { strict?: boole
 
   const health = await getPreviewHealth(sandbox, 3000);
   if (hasActiveCommand || health.reachable) {
+    if (project.status === "error" && (await sandbox.process.executeCommand("test -f ../.curator-recovered", root, undefined, 5)).exitCode === 0) {
+      await recoverVerifiedPreview(sandbox, project, root);
+      return;
+    }
     await restartDevelopmentPreview(sandbox, project, root).catch((error) => {
       if (options.strict) throw error;
     });

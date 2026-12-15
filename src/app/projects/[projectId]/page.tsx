@@ -39,16 +39,7 @@ export default async function ProjectPage({ params, searchParams }: Props) {
   if (project.sandboxId && project.mode !== "security") {
     await touchProjectPreviewSession(project.id, PREVIEW_OWNER_LEASE_MS).catch(() => undefined);
     const latestPreviewUrl = await ensurePreviewUrl(project).catch(() => null);
-    if (latestPreviewUrl) {
-      project = {
-        ...project,
-        previewUrl: latestPreviewUrl,
-        status:
-          project.status === "published" || project.status === "publishing" || project.status === "building"
-            ? project.status
-            : "ready",
-      };
-    }
+    project = { ...project, previewUrl: latestPreviewUrl };
   }
 
   let initialPreviewFrameUrl: string | null = project.previewUrl;

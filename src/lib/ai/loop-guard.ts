@@ -62,6 +62,10 @@ export function resolveAdaptiveTurnBudget(input: TurnBudgetInput): AgentTurnBudg
   if (input.mode === "security") {
     return { softBudget: 14, hardBudget: 24, category: "security" };
   }
+  // Cloud approval is short even when continuing a full app.
+  if (/^I approved (?:Cognix|Curator) Cloud for .+\. Continue my original build/i.test(input.prompt)) {
+    return { softBudget: 20, hardBudget: 30, category: "fullstack_new" };
+  }
   if (input.isErrorRepair) {
     return { softBudget: 10, hardBudget: 16, category: "repair" };
   }

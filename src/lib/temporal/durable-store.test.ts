@@ -107,7 +107,10 @@ describe("durable agent run store", () => {
     expect(await listUserCreditUsage(viewer.id)).toHaveLength(1);
   });
 
-  it("settles replayed credit usage only once", async () => {
+  it.each([0, 75])("settles replayed credit usage of %i only once", async (charge) => {
+    await createProject(viewer, "Checkpoint billing");
+    const balance = () => memory.subscriptions?.find(item => item.userId === viewer.id)?.creditsBalanceHundredths ?? 0;
+    const before = balance();
     const idempotencyKey = crypto.randomUUID();
     const usage = {
       idempotencyKey,
@@ -125,12 +128,13 @@ describe("durable agent run store", () => {
       commandsRun: 1,
       cloudActions: 0,
       durationMs: 1_000,
-      creditsHundredths: 75,
+      creditsHundredths: charge,
       reservedHundredths: 50,
       description: "Durable build",
     };
     await recordCreditUsage(usage);
     await recordCreditUsage(usage);
+    if (!charge) expect(balance()).toBe(before + usage.reservedHundredths);
     await expect(listUserCreditUsage(viewer.id)).resolves.toHaveLength(1);
   });
 });

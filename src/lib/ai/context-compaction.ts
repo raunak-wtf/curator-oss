@@ -160,16 +160,18 @@ export function compactAgentMessages(
   let recent = messages.slice(recentStart);
   // A large final tool batch can fill the entire window. Keep its caller and
   // results together so the next turn can use the work it just requested.
-  if (recent.length && recent.every(isToolMessage)) {
+  // A cutoff or verification reminder can follow the wave. It must not
+  // displace the results it refers to, or the agent may redo saved writes.
+  if (recent.length && isToolMessage(recent[0]) && recent.every(m => isToolMessage(m) || m.role === "user")) {
     let callerIndex = recentStart - 1;
     while (callerIndex >= 0 && isToolMessage(messages[callerIndex])) callerIndex--;
     const caller = messages[callerIndex];
     if (caller?.role === "assistant" && caller.tool_calls?.length) {
-      const results = messages.slice(callerIndex + 1);
+      const results = messages.slice(callerIndex + 1, callerIndex + 1 + caller.tool_calls.length);
       if (results.length === caller.tool_calls.length && caller.tool_calls.every((call, i) => {
         const result = results[i];
         return result.role === "tool" && result.tool_call_id === call.id;
-      })) recent = messages.slice(callerIndex);
+      }) && messages.slice(callerIndex + 1 + results.length).every(m => m.role === "user")) recent = messages.slice(callerIndex);
     }
   }
 

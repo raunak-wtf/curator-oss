@@ -1,5 +1,5 @@
 import { approximateMessageChars, completionReminders, reduceRepeatedReads } from "./turn-context";
-import { buildDeadline, inspectionAdvice, isInspection, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
+import { repairTurns, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
 import { sealTurn, type RecoveryPhase, type TurnCheckpoint } from "../temporal/run-checkpoint";
 import { checkSchemaTables, settleUsage } from "./run-safety";
 import path from "node:path";
@@ -11,6 +11,9 @@ import {
   buildDevServerCommand,
   ensureSandbox,
   getPreviewHealth,
+  saveVerifiedPreview,
+  recoverVerifiedPreview,
+  leaveRecoveredPreview,
   getPreviewUrl,
   getProjectFsRoot,
   getProjectRoot,
@@ -60,7 +63,7 @@ import { safeFileName } from "../utils";
 import { ensureVisualEditBridge } from "../visual-edit-bridge";
 import { isProductionBuildCommand, resolveAgentMaxTurns, shouldRefreshAgentContext } from "./agent-policy";
 import { inferPromptCloudFeatures } from "./cloud-intent";
-import { streamModelTurnWithRetry, type AccumulatedToolCall } from "./model-stream";
+import { bufferedCompletion, streamModelTurnWithRetry, type AccumulatedToolCall } from "./model-stream";
 import { buildPlanSystemPrompt, buildSystemPrompt, type PromptCloudState } from "./system-prompt";
 import { buildMultimodalUserContent, hasNativeFileParts } from "./multimodal";
 import {
@@ -100,6 +103,7 @@ import {
   securityScannerTools,
 } from "../security/scanner-tools";
 import { agentTools, executeAgentTool } from "./tools";
+import { finishProperty, finishRequest, requestedPages, shouldRecheckBuild, verifyFinish } from "./build-finish";
 
 export const isAgentConfigured = Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL);
 
@@ -363,6 +367,7 @@ export async function runAgent(input: {
     enabled: cloud?.status === "ready",
     secretNames,
   };
+  if (!planMode && !security) await leaveRecoveredPreview(sandbox, project, projectRoot);
   if (!security && cloudState.secretNames.length > 0) {
     await runPerformance.withStage("cloud", async () => {
       await syncProjectEnv(project).catch(() => undefined);
@@ -376,6 +381,7 @@ export async function runAgent(input: {
     });
   }
   let scaffoldAppliedNote = "";
+  let starterPreview = "";
   if (!resume && !security && !planMode && !repository && isScaffoldBootstrapEnabled()) {
     const bootstrapped = await runPerformance.withStage("scaffold", () =>
       materializeProjectScaffold({
@@ -388,20 +394,17 @@ export async function runAgent(input: {
     );
     if (bootstrapped.applied) {
       if (bootstrapped.previewUrl) {
-        // The blank scaffold is not the user-requested preview.
-        await updateProject(project.id, project.ownerId, {
-          previewUrl: bootstrapped.previewUrl,
-        }).catch(() => undefined);
-        await emit({ type: "preview", url: bootstrapped.previewUrl, sandboxId: sandbox.id });
+        // Keep the blank server private until a rendered homepage passes inspection.
+        starterPreview = bootstrapped.previewUrl;
       }
       const starterFilesList = bootstrapped.changedPaths.join(", ");
       scaffoldAppliedNote = [
         `The workspace already has a blank Next.js ${bootstrapped.manifest.frameworkVersions.next} App Router starter with dependencies installed (next, react, react-dom, tailwindcss, geist, lucide-react, clsx, tailwind-merge, zod) and these exact files present: ${starterFilesList}.`,
-        `Skip Turn-0 discovery reads of starter config files — start implementing immediately by editing src/app/globals.css, src/app/layout.tsx, src/app/page.tsx, and writing your components in parallel batches (4–6 files per turn). Install packages only when the requested feature needs an additional dependency. ${bootstrapped.previewUrl ? "The development preview is live on port 3000." : "Verify the preview before finishing."}`,
+        `Skip starter discovery reads. Write src/app/page.tsx first using installed Tailwind utilities. Batch small files together, including globals.css and layout.tsx when needed. Install packages only when the requested feature needs an additional dependency. ${bootstrapped.previewUrl ? "The development preview is live on port 3000." : "Verify the preview before finishing."}`,
         "Build static/client pages with the frontend starter. Ask for Cloud only when the requested functionality genuinely needs a managed database, auth, storage, or email service.",
         ...(isBoundedAgentEnabled()
           ? [
-              "Target finishing the first working version within 3–4 minutes: batch independent file writes in parallel each turn, skip redundant re-reads, and run one clean production build (`rm -rf .next && npm run build`) once implementation is complete before finishing.",
+              "First deliver a self-contained, styled src/app/page.tsx with working navigation. Do not wait for a separate data module or design system. For multi-page sites use a shared layout and concise route files. Avoid scaffolding unused helpers. Send remaining write_file calls together followed in the SAME response by run_command with command npm run build and finish containing summary and routes. Curator runs the build after the writes and handles preview verification.",
             ]
           : []),
       ].join(" ");
@@ -544,7 +547,7 @@ export async function runAgent(input: {
 
   let creditsSettled = false;
 
-  async function chargeRunCredits(messageId: string | null, durationMs: number) {
+  async function chargeRunCredits(messageId: string | null, durationMs: number, incomplete = false) {
     if (creditsSettled) {
       return { creditsChargedHundredths: 0, complexityTier: "standard" as const, totalTokens: totalPromptTokens + totalCompletionTokens };
     }
@@ -579,9 +582,9 @@ export async function runAgent(input: {
       commandsRun: terminal.stats.count,
       cloudActions,
       durationMs,
-      creditsHundredths: calc.creditsHundredths,
+      creditsHundredths: incomplete ? 0 : calc.creditsHundredths,
       reservedHundredths: reservedHold,
-      description: calc.description,
+      description: incomplete ? "Unverified build checkpoint (no charge)" : calc.description,
     }, recordCreditUsage);
     creditsSettled = true;
     const usageMeta = {
@@ -642,8 +645,11 @@ export async function runAgent(input: {
   let productionBuildPassed = false;
   let cachedBuild: string | null = null;
   let revision: string | null = null;
+  let repairUsed = resume?.repairUsed ?? false;
   let progressMs = resume?.progressMs ?? 0;
   let inspectionTurns = 0;
+  let attemptedRootBuild = false;
+  let dirtyAfterBuild = false;
   const browser: { state: "unchecked" | "clean" | "issues" | "unavailable" } = { state: "unchecked" };
   let devServerFreshSinceLastBuild = false;
   let runtimeVerifiedClean = false;
@@ -653,6 +659,7 @@ export async function runAgent(input: {
   let frontendPreviewInspected = false;
   const boundedAgentEnabled = isBoundedAgentEnabled();
   const timedBuild = boundedAgentEnabled && !security && !planMode;
+  const requested = timedBuild ? requestedPages(prompt) : [];
   const contextCompactionEnabled = isContextCompactionEnabled();
   const oneBuildPolicyEnabled = isOneBuildPolicyEnabled();
   const inferredCloudCount = inferPromptCloudFeatures(prompt).length;
@@ -757,6 +764,7 @@ export async function runAgent(input: {
    */
   async function verifyFullStackRuntime(): Promise<string | null> {
     if (changedPaths.size > 0 && !devServerFreshSinceLastBuild) {
+      browser.state = "unchecked";
       await runPerformance.withStage("preview", async () => {
         await emit({ type: "status", label: "Restarting preview server cleanly" });
         await restartDevelopmentPreview(sandbox, project, projectRoot);
@@ -832,7 +840,7 @@ export async function runAgent(input: {
   }
 
   const loopGuard = createAgentLoopGuard();
-  async function checkBuiltPreview(): Promise<string | null> {
+  async function checkBuiltPreview(routes?: string[]): Promise<string | null> {
     if (!runtimeVerifiedClean) {
       const issue = await verifyFullStackRuntime().catch(() => "Preview failed to start. Inspect the server logs and repair the preview.");
       if (issue) {
@@ -842,15 +850,16 @@ export async function runAgent(input: {
       }
       runtimeVerifiedClean = true;
     }
-    if (frontendBlueprint && browser.state === "unchecked") {
+    if (routes || browser.state !== "clean") {
       await emit({ type: "status", label: "Checking the rendered preview at three widths" });
       const check = await runPerformance.withStage("probe", () =>
-        executeAgentTool(project, sandbox, "inspect_preview", { routes: ["/"] }, { cloudEnabled: cloudState.enabled }),
+        executeAgentTool(project, sandbox, "inspect_preview", { routes: routes ?? ["/"] }, { cloudEnabled: cloudState.enabled }),
       ).catch(() => null);
       browser.state = check?.browserState ?? "unavailable";
       frontendPreviewInspected = browser.state === "clean";
+      previewReady = browser.state === "clean";
       if (browser.state === "issues") {
-        return "Fix the preview issues and verify again. " + redactConsoleSecrets(
+        return "Fix the preview issues and verify again. If hasContent is false, replace the blank starter at / with the requested homepage or a working same-origin redirect. " + redactConsoleSecrets(
           check?.output.slice(0, 2500) ?? "", Object.values(decryptedSecrets),
         );
       }
@@ -883,7 +892,7 @@ export async function runAgent(input: {
   async function saveTurn(nextTurn: number, pendingCalls?: AccumulatedToolCall[]) {
     if (!input.checkpoint) return;
     const payload = sealTurn(runMetricId, {
-      sandboxId: sandbox.id, nextTurn, pendingCalls, elapsedMs: Date.now() - runStartedAt, maxAgentTurns, progressMs,
+      sandboxId: sandbox.id, nextTurn, pendingCalls, elapsedMs: Date.now() - runStartedAt, maxAgentTurns, progressMs, repairUsed,
       messages: messages.slice(1), changedPaths: [...changedPaths], fileChanges: [...fileChanges.values()],
       usedTools, activitySequence, activity: runActivity.slice(-100),
       commands: terminal.commands, stats: terminal.stats,
@@ -895,6 +904,7 @@ export async function runAgent(input: {
 
   let turnsSinceLastCompaction = 0;
   let lastToolResultChars = 0;
+  let deliveredPreview = false;
   runPerformance.enterStage("agent");
   try {
   let completedNaturally = false;
@@ -909,6 +919,9 @@ export async function runAgent(input: {
     const planTools = getPlanTools();
     const planToolNames = new Set(planTools.map((tool) => tool.function.name));
     let calls = pending ?? [];
+    let completeStream = false;
+    let cutoffAdvice = "";
+    let recoveryCommandId = "";
     let content = "";
     if (!pending) {
       const estimatedChars = approximateMessageChars(messages);
@@ -985,6 +998,16 @@ export async function runAgent(input: {
         buildTimeBudget = resolveBuildTimeBudget("fullstack_new", getBuildTimeBudgetMs());
       }
 
+      if (timedBuild && turn === maxAgentTurns - 1 && changedPaths.size &&
+          verificationFailure(productionBuildPassed, runtimeVerifiedClean, browser.state)) {
+        const extra = repairTurns(repairUsed, elapsedBeforeTurnMs, progressMs, stopMs);
+        if (extra) {
+          repairUsed = true;
+          maxAgentTurns += extra;
+          messages.push({ role: "user", content: "Use the remaining repair turns for verification only. Check that / is not the empty starter. Wire it to the requested UI or a working local redirect, run the production build with finish and repair any failures. Do not add features." });
+          await emit({ type: "status", label: "Finishing the homepage and checking the build" });
+        }
+      }
       const turnsRemaining = maxAgentTurns - turn;
       const msRemaining = Math.max(0, stopMs - elapsedBeforeTurnMs);
       if (
@@ -1002,28 +1025,38 @@ export async function runAgent(input: {
         const secsRemaining = Math.max(20, Math.round(msRemaining / 1_000));
         messages.push({
           role: "user",
-          content: `[Build budget] About ${secsRemaining}s and ${turnsRemaining} turns remain to deliver the first working version on time. Finish any remaining core files in one parallel batch now, run one clean production build (\`rm -rf .next && npm run build\`), verify the live preview is healthy, and provide your concise completion summary.`,
+          content: `[Build budget] About ${secsRemaining}s and ${turnsRemaining} turns remain to deliver the first working version on time. Ensure / renders the requested page or redirects to a working local route. Finish any remaining core files in one parallel batch now, end the batch with run_command (npm run build) with finish.summary and finish.routes for automatic verification.`,
         });
       }
 
       if (!security) messages = reduceRepeatedReads(messages);
       const buildTools = [
-        ...agentTools,
+        ...agentTools.map(tool => timedBuild && tool.function.name === "run_command"
+          ? { ...tool, function: { ...tool.function, parameters: {
+            ...tool.function.parameters, properties: { ...tool.function.parameters.properties, finish: finishProperty },
+          } } } : tool),
         ...interactiveTools,
         ...(cloudState.enabled ? cloudProviderTools : []),
         ...(repository ? [githubTool] : []),
       ];
-      const createStream = async (signal: AbortSignal, reduceReasoning: boolean) => {
+      const createStream = async (signal: AbortSignal, reduceReasoning: boolean, previousEmpty: boolean) => {
+        const base = {
+          model: process.env.OPENAI_MODEL!,
+          messages,
+          tools: security ? securityTools : planMode ? planTools : buildTools,
+          tool_choice: "auto" as const,
+          temperature: 0.2,
+        };
+        // Use the already-budgeted retry when Apex closes an empty SSE response.
+        if (previousEmpty && timedBuild && base.model === "olympus/apex") {
+          return bufferedCompletion(await client.chat.completions.create({ ...base, stream: false }, { signal }));
+        }
         const request = (disableReasoning: boolean) => client.chat.completions.create(
           {
-            model: process.env.OPENAI_MODEL!,
-            messages,
-            tools: security ? securityTools : planMode ? planTools : buildTools,
-            tool_choice: "auto",
+            ...base,
             ...(disableReasoning ? { reasoning_effort: "none" as const } : {}),
             stream: true,
             ...(streamUsageOptionsSupported ? { stream_options: { include_usage: true } } : {}),
-            temperature: 0.2,
           },
           { signal },
         );
@@ -1083,8 +1116,10 @@ export async function runAgent(input: {
       const { usage } = turnResult;
       content = turnResult.content;
       calls = turnResult.calls;
+      completeStream = turnResult.finishReason === "tool_calls" || turnResult.finishReason === "stop";
       modelTurnsExecuted += 1;
       const toolArgChars = calls.reduce((acc, c) => acc + c.function.name.length + c.function.arguments.length, 0);
+      if (timedBuild && turnResult.finishReason === "length") cutoffAdvice = outputLimitAdvice(toolArgChars);
       const turnPromptTokens = usage?.promptTokens ?? estimateTokensFromChars(modelMessageChars);
       const turnCompletionTokens = usage?.completionTokens ?? estimateTokensFromChars(content.length + toolArgChars);
       totalPromptTokens += turnPromptTokens;
@@ -1098,6 +1133,36 @@ export async function runAgent(input: {
         completionTokens: turnCompletionTokens,
         toolCalls: calls.length,
       });
+
+      const summary = !calls.length && turnResult.finishReason === "stop" && Boolean(content.trim());
+      // A concise model summary can arrive without a build. Run it through
+      // the same permission checks and tool ledger as an explicit model call.
+      const missingBuild = timedBuild && summary && changedPaths.size > 0 &&
+        !attemptedRootBuild && !productionBuildPassed && (Boolean(scaffoldAppliedNote) ||
+          (adaptiveBudget.category === "fullstack_new" && !repository));
+      if (missingBuild || shouldRecheckBuild({
+        dirtyAfterBuild, completeStream, summary,
+        inspectionTurns: calls.length && calls.every(call => !call.truncatedJson && isInspection(call.function.name))
+          ? inspectionTurns + 1 : 0,
+        starter: timedBuild && Boolean(scaffoldAppliedNote) && changedPaths.has("src/app/page.tsx") &&
+          !changedPaths.has("package.json"),
+        cloudEnabled: cloudState.enabled,
+      })) {
+        // Send through normal tool waves so checkpointing, sandbox policy, diagnostics
+        // and terminal logging all apply. Only a final summary may close the run.
+        recoveryCommandId = crypto.randomUUID();
+        dirtyAfterBuild = false;
+        calls = [...calls, {
+          id: recoveryCommandId, type: "function", function: {
+            name: "run_command",
+            arguments: JSON.stringify({
+              command: "npm run build",
+              ...(summary ? { finish: { summary: content.trim().slice(0, 1200), routes: ["/"] } } : {}),
+            }),
+          },
+        }];
+        await emit({ type: "status", label: missingBuild ? "Running the missing production build" : "Rechecking changes made after the last build" });
+      }
 
       messages.push({
         role: "assistant",
@@ -1114,8 +1179,12 @@ export async function runAgent(input: {
       });
     }
 
+    if (!calls.length && cutoffAdvice) {
+      messages.push({ role: "user", content: cutoffAdvice });
+      continue;
+    }
     if (!calls.length) {
-      if (timedBuild && productionBuildPassed && changedPaths.size && (!runtimeVerifiedClean || browser.state === "unchecked")) {
+      if (!planMode && !security && productionBuildPassed && (!runtimeVerifiedClean || browser.state !== "clean")) {
         const issue = await checkBuiltPreview();
         if (issue && completionNudges < 3 && turn < maxAgentTurns - 1) {
           completionNudges++;
@@ -1176,8 +1245,8 @@ export async function runAgent(input: {
 
       }
       finalContent = content.trim();
-      completedNaturally = !timedBuild || !changedPaths.size ||
-        (productionBuildPassed && runtimeVerifiedClean && browser.state !== "issues");
+      completedNaturally = security || planMode || !changedPaths.size ||
+        !verificationFailure(productionBuildPassed, runtimeVerifiedClean, browser.state);
       break;
     }
 
@@ -1212,6 +1281,8 @@ export async function runAgent(input: {
       GITHUB_TOOL_NAME,
     ]);
 
+    let savedWrites = 0;
+    let passedFinalCommand = false;
     const executeSingleCall = async (call: (typeof calls)[number]): Promise<ChatCompletionMessageParam> => {
       const toolInput = parseToolInput(call.function.arguments);
       const activityStartedAt = Date.now();
@@ -1445,6 +1516,7 @@ export async function runAgent(input: {
       if (buildKey && cachedBuild === buildKey && productionBuildPassed && !unresolvedErrors.length &&
         revision && await nextBuildRevision(sandbox, projectRoot) === revision) {
         const summary = "Build already passed for this revision. Verify the preview and finish.";
+        passedFinalCommand = call === calls.at(-1);
         await emit({ type: "tool_result", id: activityId, name: call.function.name, summary });
         return { role: "tool", tool_call_id: call.id, content: JSON.stringify({ exitCode: 0, reused: true, output: summary }) };
       }
@@ -1470,7 +1542,7 @@ export async function runAgent(input: {
               ? "preview"
               : "tool";
       const terminalEntry = commandInput
-        ? await terminal.start(commandText, "agent", commandInput.background === true)
+        ? await terminal.start(commandText, recoveryCommandId && call.id === recoveryCommandId ? "system" : "agent", commandInput.background === true)
         : null;
 
       let toolOutput: string;
@@ -1502,7 +1574,7 @@ export async function runAgent(input: {
             result.output = `${result.output}\n\n[Loop guard] ${previewCheck.warning}`;
           }
           frontendPreviewInspected = result.browserVerified === true;
-          if (result.browserState && routes.includes("/") && devServerFreshSinceLastBuild &&
+          if (result.browserState && routes[0] === "/" && devServerFreshSinceLastBuild &&
             (!("port" in toolInput) || toolInput.port === 3000)) browser.state = result.browserState;
         }
         if (["write_file", "edit_file", "batch_edit_files", "move_file", "delete_file"].includes(call.function.name)) {
@@ -1547,14 +1619,19 @@ export async function runAgent(input: {
           }
 
           if (isProductionBuildCommand(command)) {
+            attemptedRootBuild = !!commandInput && !commandInput.directory && !commandInput.cwd &&
+              !!reusableBuild(command, Boolean(commandInput.background));
+            dirtyAfterBuild = false;
             devServerFreshSinceLastBuild = false;
             try {
               const commandResult = JSON.parse(result.output) as { exitCode?: number };
-              productionBuildPassed = commandResult.exitCode === 0;
+              productionBuildPassed = commandResult.exitCode === 0 && !commandInput?.background &&
+                !commandInput?.directory && !commandInput?.cwd;
             } catch {
               productionBuildPassed = false;
             }
             if (productionBuildPassed) {
+              passedFinalCommand = call === calls.at(-1);
               cachedBuild = buildKey;
               revision = buildKey ? await nextBuildRevision(sandbox, projectRoot) : null;
               progressMs = Date.now() - runStartedAt;
@@ -1621,6 +1698,8 @@ export async function runAgent(input: {
           }
         }
         toolOutput = result.output;
+        if (attemptedRootBuild && result.changedPaths?.length) dirtyAfterBuild = true;
+        if (call.function.name === "write_file" && result.changedPaths?.length) savedWrites++;
         lastToolResultChars = Math.max(lastToolResultChars, toolOutput.length);
         if (result.changedPaths?.length) progressMs = Date.now() - runStartedAt;
         result.changedPaths?.forEach((filePath) => changedPaths.add(filePath));
@@ -1638,8 +1717,6 @@ export async function runAgent(input: {
         await emit({ type: "tool_result", id: activityId, name: call.function.name, summary: result.summary });
         if (result.changedPaths?.length) await emit({ type: "files_changed", paths: result.changedPaths });
         if (result.previewUrl) {
-          runPerformance.markFirstPreview();
-          await emit({ type: "preview", url: result.previewUrl, sandboxId: sandbox.id });
           previewReady = true;
         }
         runActivity.push({
@@ -1693,7 +1770,34 @@ export async function runAgent(input: {
       finalContent = content.trim();
       break;
     }
+    if (cutoffAdvice) messages.push({ role: "user", content: cutoffAdvice });
     if (timedBuild && changedPaths.size) {
+      const finish = finishRequest({
+        calls, completeStream, savedWrites, changedPaths, requested,
+        passedFinalCommand: passedFinalCommand && productionBuildPassed && !unresolvedErrors.length,
+      });
+      if (finish) {
+        const issue = await verifyFinish(finish.routes, checkBuiltPreview,
+          () => runtimeVerifiedClean && previewReady && browser.state === "clean");
+        if (!issue) {
+          finalContent = redactConsoleSecrets(finish.summary, Object.values(decryptedSecrets));
+          completedNaturally = true;
+          break;
+        }
+        messages.push({ role: "user", content: issue });
+      }
+      if (starterPreview && changedPaths.has("src/app/page.tsx") && !productionBuildPassed &&
+        !calls.some(call => call.function.name === "run_command")) {
+        const early = await runPerformance.withStage("probe", () =>
+          executeAgentTool(project, sandbox, "inspect_preview", { routes: ["/"] }, { cloudEnabled: cloudState.enabled }),
+        ).catch(() => null);
+        if (early?.browserVerified) {
+          await updateProject(project.id, project.ownerId, { previewUrl: starterPreview });
+          runPerformance.markFirstPreview();
+          await emit({ type: "preview", url: starterPreview, sandboxId: sandbox.id });
+        }
+        starterPreview = "";
+      }
       inspectionTurns = calls.every(call => isInspection(call.function.name)) ? inspectionTurns + 1 : 0;
       if (inspectionTurns === 2) {
         const issue = productionBuildPassed ? await checkBuiltPreview() : null;
@@ -1785,133 +1889,144 @@ export async function runAgent(input: {
     return message;
   }
 
-  if (!completedNaturally) {
-    await emit({ type: "status", label: "Saving the build and verifying the preview" });
-    finalContent = [
-      "## Build checkpoint",
-      "",
-      "Curator saved the completed file changes. Verification is incomplete.",
-      "",
-      "Continue the build to finish the remaining work and checks.",
-    ].join("\n");
-  }
-
-  runPerformance.enterStage("verification");
-  await emit({ type: "status", label: "Finishing the live preview" });
-  const packageCheck = await sandbox.process.executeCommand("test -f package.json", projectRoot, undefined, 10);
-  if (packageCheck.exitCode !== 0) throw new Error("The generated app is missing package.json. Ask Cognix to repair the project and try again.");
-  await ensureVisualEditBridge(sandbox, projectRoot, projectFsRoot).catch(() => null);
-  if (cloudState.secretNames.length > 0) {
-    await syncProjectEnv(project).catch(() => undefined);
-    devServerFreshSinceLastBuild = true;
-  }
-  if (cloudState.enabled) {
-    const issue = await verifyCloudDatabaseMigrations();
-    if (issue) throw new Error(issue);
-  }
-  if (changedPaths.size > 0 && !devServerFreshSinceLastBuild) {
-    await runPerformance.withStage("preview", async () => {
-      await restartDevelopmentPreview(sandbox, project, projectRoot).catch(() => undefined);
-      runPerformance.recordPreviewRestart();
-    });
-    devServerFreshSinceLastBuild = true;
-  }
-
-  let health = await runPerformance.withStage("probe", () => getPreviewHealth(sandbox, 3000));
-  if (!health.healthy) {
-    const manifestChanged = changedPaths.has("package.json") || changedPaths.has("package-lock.json");
-    const nodeModulesReady = oneBuildPolicyEnabled && !manifestChanged
-      ? (await sandbox.process.executeCommand("test -d node_modules", projectRoot, undefined, 10)).exitCode === 0
-      : false;
-    if (!nodeModulesReady) {
-      await runPerformance.withStage("install", async () => {
-        await emit({ type: "status", label: "Installing app dependencies" });
-        const installCommand = "npm install --include=dev --no-audit --no-fund";
-        const installEntry = await terminal.start(installCommand, "system");
-        const install = await sandbox.process.executeCommand(installCommand, projectRoot, { CI: "1" }, 360);
-        await terminal.end(installEntry, { exitCode: install.exitCode, output: install.result });
-        if (install.exitCode !== 0) throw new Error(`Dependency installation failed:\n${install.result.slice(-4000)}`);
-      });
+  let previousPreview = false;
+  let verificationIssue: string | null = null;
+  async function finalizePreview() {
+    runPerformance.enterStage("verification");
+    await emit({ type: "status", label: "Finishing the live preview" });
+    const packageCheck = await sandbox.process.executeCommand("test -f package.json", projectRoot, undefined, 10);
+    if (packageCheck.exitCode !== 0) throw new Error("The generated app is missing package.json. Ask Cognix to repair the project and try again.");
+    await ensureVisualEditBridge(sandbox, projectRoot, projectFsRoot).catch(() => null);
+    if (cloudState.secretNames.length > 0 && !runtimeVerifiedClean) {
+      await syncProjectEnv(project, { strict: true });
+      devServerFreshSinceLastBuild = true;
     }
-    health = await runPerformance.withStage("probe", () => getPreviewHealth(sandbox, 3000));
-
-    if (health.reachable && !health.healthy) {
-      await runPerformance.withStage("probe", async () => {
-        await sandbox.process.executeCommand(
-          "for i in $(seq 1 15); do status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/ || true); case \"$status\" in 2*|3*) exit 0 ;; 000) exit 1 ;; esac; sleep 2; done; exit 1",
-          projectRoot,
-          undefined,
-          40,
-        );
-        health = await getPreviewHealth(sandbox, 3000);
+    if (cloudState.enabled) {
+      const issue = await verifyCloudDatabaseMigrations();
+      if (issue) throw new Error(issue);
+    }
+    if (changedPaths.size > 0 && !devServerFreshSinceLastBuild) {
+      await runPerformance.withStage("preview", async () => {
+        await restartDevelopmentPreview(sandbox, project, projectRoot);
+        runPerformance.recordPreviewRestart();
       });
+      devServerFreshSinceLastBuild = true;
+    }
+
+    let health = await runPerformance.withStage("probe", () => getPreviewHealth(sandbox, 3000));
+    if (!health.healthy) {
+      runtimeVerifiedClean = false;
+      browser.state = "unchecked";
+      const manifestChanged = changedPaths.has("package.json") || changedPaths.has("package-lock.json");
+      const nodeModulesReady = oneBuildPolicyEnabled && !manifestChanged
+        ? (await sandbox.process.executeCommand("test -d node_modules", projectRoot, undefined, 10)).exitCode === 0
+        : false;
+      if (!nodeModulesReady) {
+        await runPerformance.withStage("install", async () => {
+          await emit({ type: "status", label: "Installing app dependencies" });
+          const installCommand = "npm install --include=dev --no-audit --no-fund";
+          const installEntry = await terminal.start(installCommand, "system");
+          const install = await sandbox.process.executeCommand(installCommand, projectRoot, { CI: "1" }, 360);
+          await terminal.end(installEntry, { exitCode: install.exitCode, output: install.result });
+          if (install.exitCode !== 0) throw new Error(`Dependency installation failed:\n${install.result.slice(-4000)}`);
+        });
+      }
+      health = await runPerformance.withStage("probe", () => getPreviewHealth(sandbox, 3000));
+
       if (health.reachable && !health.healthy) {
-        throw new Error(`The development server is running but its home page returns HTTP ${health.status}. Fix the runtime error before publishing a preview.`);
+        await runPerformance.withStage("probe", async () => {
+          await sandbox.process.executeCommand(
+            "for i in $(seq 1 15); do status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/ || true); case \"$status\" in 2*|3*) exit 0 ;; 000) exit 1 ;; esac; sleep 2; done; exit 1",
+            projectRoot,
+            undefined,
+            40,
+          );
+          health = await getPreviewHealth(sandbox, 3000);
+        });
+        if (health.reachable && !health.healthy) {
+          throw new Error(`The development server is running but its home page returns HTTP ${health.status}. Fix the runtime error before publishing a preview.`);
+        }
+      }
+
+      if (!health.healthy) {
+        await runPerformance.withStage("preview", async () => {
+          const sessionId = `cognix-preview-${project.id.slice(0, 12)}`;
+          try {
+            await sandbox.process.getSession(sessionId);
+          } catch {
+            await sandbox.process.createSession(sessionId);
+          }
+          await emit({ type: "status", label: "Starting the development server" });
+          const devEntry = await terminal.start("npm run dev -- --hostname 0.0.0.0 --port 3000", "system", true);
+          const command = await sandbox.process.executeSessionCommand(
+            sessionId,
+            {
+              command: buildDevServerCommand(projectRoot, 3000),
+              runAsync: true,
+              suppressInputEcho: true,
+            },
+            30,
+          );
+          const healthWait = await sandbox.process.executeCommand(
+            "for i in $(seq 1 50); do status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/ || true); case \"$status\" in 2*|3*) exit 0 ;; esac; sleep 2; done; exit 1",
+            projectRoot,
+            undefined,
+            110,
+          );
+          if (healthWait.exitCode !== 0) {
+            const logs = await sandbox.process.getSessionCommandLogs(sessionId, command.cmdId);
+            const output = [logs.stdout, logs.stderr, logs.output].filter(Boolean).join("\n").slice(-5000);
+            await terminal.end(devEntry, { exitCode: null, output: output || "No server output was captured.", failed: true });
+            throw new Error(`The development server did not start:\n${output || "No server output was captured."}`);
+          }
+          await terminal.end(devEntry, { exitCode: null, output: "Development server is running on port 3000." });
+          health = await getPreviewHealth(sandbox, 3000);
+          if (!health.healthy) {
+            throw new Error(`The development server started but its home page returns HTTP ${health.status}.`);
+          }
+        });
       }
     }
 
-    if (!health.healthy) {
-      await runPerformance.withStage("preview", async () => {
-        const sessionId = `cognix-preview-${project.id.slice(0, 12)}`;
-        try {
-          await sandbox.process.getSession(sessionId);
-        } catch {
-          await sandbox.process.createSession(sessionId);
-        }
-        await emit({ type: "status", label: "Starting the development server" });
-        const devEntry = await terminal.start("npm run dev -- --hostname 0.0.0.0 --port 3000", "system", true);
-        const command = await sandbox.process.executeSessionCommand(
-          sessionId,
-          {
-            command: buildDevServerCommand(projectRoot, 3000),
-            runAsync: true,
-            suppressInputEcho: true,
-          },
-          30,
-        );
-        const healthWait = await sandbox.process.executeCommand(
-          "for i in $(seq 1 50); do status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/ || true); case \"$status\" in 2*|3*) exit 0 ;; esac; sleep 2; done; exit 1",
-          projectRoot,
-          undefined,
-          110,
-        );
-        if (healthWait.exitCode !== 0) {
-          const logs = await sandbox.process.getSessionCommandLogs(sessionId, command.cmdId);
-          const output = [logs.stdout, logs.stderr, logs.output].filter(Boolean).join("\n").slice(-5000);
-          await terminal.end(devEntry, { exitCode: null, output: output || "No server output was captured.", failed: true });
-          throw new Error(`The development server did not start:\n${output || "No server output was captured."}`);
-        }
-        await terminal.end(devEntry, { exitCode: null, output: "Development server is running on port 3000." });
-        health = await getPreviewHealth(sandbox, 3000);
-        if (!health.healthy) {
-          throw new Error(`The development server started but its home page returns HTTP ${health.status}.`);
-        }
-      });
+    return checkBuiltPreview();
+  }
+  if (completedNaturally) {
+    verificationIssue = await finalizePreview().catch(() => "Final preview checks failed. Inspect the build and runtime logs.");
+    completedNaturally = !verificationIssue && browser.state === "clean" && runtimeVerifiedClean &&
+      (!changedPaths.size || productionBuildPassed);
+  }
+  if (!completedNaturally) {
+    verificationIssue = verificationFailure(productionBuildPassed, runtimeVerifiedClean, browser.state)
+      ?? verificationIssue ?? "The agent stopped before confirming all requested work.";
+    previousPreview = await recoverVerifiedPreview(sandbox, project, projectRoot).catch(() => false);
+    finalContent = [
+      "## Build checkpoint",
+      "Changes saved. " + verificationIssue.split("\n")[0].slice(0, 180),
+      previousPreview ? "Showing the previous verified preview." : "No verified preview is available.",
+      "Continue the build to finish the remaining work and checks.",
+    ].join("\n\n");
+    if (!previousPreview) await updateProject(project.id, project.ownerId, { status: "error", previewUrl: null });
+  }
+  previewReady = false;
+  if (completedNaturally || previousPreview) {
+    const previewUrl = await getPreviewUrl({ ...project, sandboxId: sandbox.id }, 3000);
+    if (!previewUrl) throw new Error("Could not create a live preview URL for port 3000.");
+    await updateProject(project.id, project.ownerId, {
+      previewUrl,
+      status: previousPreview ? "error" : project.publishedAt ? "published" : "ready",
+    });
+    runPerformance.markFirstPreview();
+    await emit({ type: "preview", url: previewUrl, sandboxId: sandbox.id });
+    previewReady = completedNaturally;
+    deliveredPreview = true;
+    if (completedNaturally && productionBuildPassed && changedPaths.size > 0) {
+      const saved = await saveVerifiedPreview(sandbox, projectRoot).catch(() => false);
+      if (!saved) console.warn("agent.preview_snapshot_unavailable", { projectId: project.id });
     }
   }
-
-  if (timedBuild && frontendBlueprint && changedPaths.size && productionBuildPassed && browser.state === "unchecked") {
-    const issue = await checkBuiltPreview();
-    if (issue) {
-      completedNaturally = false;
-      finalContent = "## Build checkpoint\n\nPreview checks found issues. Continue the build to repair and recheck the preview.";
-    }
-  }
-  if (timedBuild && frontendBlueprint && browser.state === "unavailable") {
-    finalContent += "\n\nBrowser checks were unavailable. Open the preview to check the layout and interactions.";
-  }
-  const previewUrl = await getPreviewUrl({ ...project, sandboxId: sandbox.id }, 3000);
-  if (!previewUrl) throw new Error("Could not create a live preview URL for port 3000.");
-  await updateProject(project.id, project.ownerId, {
-    previewUrl,
-    status: project.publishedAt ? "published" : "ready",
-  });
-  runPerformance.markFirstPreview();
-  await emit({ type: "preview", url: previewUrl, sandboxId: sandbox.id });
-  previewReady = true;
 
   // Clear stale pre-build console errors when files were updated so resolved errors don't linger
-  if (changedPaths.size > 0) {
+  if (completedNaturally && changedPaths.size > 0) {
     await clearProjectConsoleLogs(project.id).catch(() => undefined);
     // Persist any fresh server-side warnings/errors if present right now
     const freshRuntime = await readSandboxRuntimeLogs(project, { maxLines: 50 }).catch(() => null);
@@ -1925,7 +2040,7 @@ export async function runAgent(input: {
 
   // The task is finished and verified: save it to GitHub. No confirmation needed; a failed push never fails the build.
   runPerformance.enterStage("github");
-  if (repository && changedPaths.size > 0) {
+  if (completedNaturally && repository && changedPaths.size > 0) {
     await emit({ type: "status", label: `Committing to ${repository.fullName}` });
     const commitStartedAt = Date.now();
     const message = boundedAgentEnabled
@@ -1971,11 +2086,13 @@ export async function runAgent(input: {
     runDurationMs,
     changedPaths: changedPathList,
     fileChanges: fileChangeList,
-    summary: changedPathList.length
+    incompleteBuild: !completedNaturally,
+    previousPreview,
+    summary: !completedNaturally ? "Build checkpoint" : changedPathList.length
       ? `Updated ${changedPathList.length} ${changedPathList.length === 1 ? "file" : "files"}`
       : "Verified the existing app",
   });
-  const usageMeta = await chargeRunCredits(message.id, runDurationMs);
+  const usageMeta = await chargeRunCredits(message.id, runDurationMs, !completedNaturally);
   await updateProject(project.id, project.ownerId, {
     status: previewReady ? (project.publishedAt ? "published" : "ready") : "error",
   });
@@ -1983,6 +2100,8 @@ export async function runAgent(input: {
     type: "done",
     messageId: message.id,
     changedPaths: changedPathList,
+    incompleteBuild: !completedNaturally,
+    previousPreview,
     fileChanges: fileChangeList,
     activity: runActivity.slice(-100),
     commands: terminal.commands,
@@ -1994,9 +2113,14 @@ export async function runAgent(input: {
   return message;
   } catch (runError) {
     runPerformance.enterStage("persistence");
+    const interrupted = !security && !planMode && changedPaths.size > 0 && !creditsSettled && !deliveredPreview;
+    if (interrupted) {
+      const restored = await recoverVerifiedPreview(sandbox, project, projectRoot).catch(() => false);
+      if (!restored) await updateProject(project.id, project.ownerId, { previewUrl: null, status: "error" }).catch(() => null);
+    }
     if (!creditsSettled) {
       if (modelTurnsExecuted > 0) {
-        await chargeRunCredits(null, Date.now() - runStartedAt).catch(() => undefined);
+        await chargeRunCredits(null, Date.now() - runStartedAt, interrupted).catch(() => undefined);
       } else if (reservedHold > 0) {
         await releaseHold();
         creditsSettled = true;

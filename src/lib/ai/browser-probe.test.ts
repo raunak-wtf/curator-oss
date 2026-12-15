@@ -1,5 +1,11 @@
 import { expect, it } from "vitest";
-import { parseBrowserProbe } from "./browser-probe";
+import { hasPreviewErrorPage, parseBrowserProbe } from "./browser-probe";
+
+it("recognizes streamed error pages even after a successful HTTP status", () => {
+  expect(hasPreviewErrorPage('HTTP/1.1 200 OK\r\n\r\n<html id="__next_error__">')).toBe(true);
+  expect(hasPreviewErrorPage('<script>self.__next_f.push("NEXT_HTTP_ERROR_FALLBACK;404")</script>')).toBe(true);
+  expect(hasPreviewErrorPage("<html><body>Not found in the FAQ?</body></html>")).toBe(false);
+});
 
 const layouts = [390, 768, 1440].map(width => ({
   width, overflow: 0, hasContent: true, missingAlt: 0, brokenImages: 0,

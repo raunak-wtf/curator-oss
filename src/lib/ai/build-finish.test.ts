@@ -1,0 +1,71 @@
+import { expect, it, vi } from "vitest";
+import { finishRequest, requestedPages, shouldRecheckBuild, verifyFinish } from "./build-finish";
+import type { AccumulatedToolCall } from "./model-stream";
+import { executeToolWaves } from "./tool-batching";
+
+const call = (name: string, input: object): AccumulatedToolCall => ({
+  id: name, type: "function", function: { name, arguments: JSON.stringify(input) },
+});
+const command = {
+  command: "npm run build",
+  finish: { summary: "Added the studio site.", routes: ["/", "/contact"] },
+};
+const batch = {
+  calls: [call("write_file", { path: "src/app/page.tsx" }), call("run_command", command)],
+  completeStream: true, savedWrites: 1, passedFinalCommand: true,
+  changedPaths: new Set(["src/app/page.tsx", "src/app/services/page.tsx", "app/pricing/page.jsx"]),
+};
+
+it("rechecks stale starter builds on summary or repeated inspection only", () => {
+  const state = { starter: true, cloudEnabled: false, dirtyAfterBuild: true, completeStream: true,
+    summary: false, inspectionTurns: 2 };
+  expect(shouldRecheckBuild(state)).toBe(true);
+  expect(shouldRecheckBuild({ ...state, summary: true, inspectionTurns: 0 })).toBe(true);
+  for (const change of [{ starter: false }, { cloudEnabled: true }, { dirtyAfterBuild: false },
+    { completeStream: false }, { inspectionTurns: 1 }]) {
+    expect(shouldRecheckBuild({ ...state, ...change })).toBe(false);
+  }
+});
+
+it("hands off all static pages after writes and a successful final build", async () => {
+  const order: string[] = [];
+  await executeToolWaves({
+    calls: batch.calls, serial: false, beforeEffect: async () => {}, commit: async () => {},
+    dispatch: async item => { order.push(item.function.name); },
+  });
+  const finish = finishRequest(batch)!;
+  expect(finish.routes).toEqual(["/", "/contact", "/services", "/pricing"]);
+  const inspect = vi.fn(async () => { order.push("inspect"); return null; });
+  expect(await verifyFinish(finish.routes, inspect, () => true)).toBeNull();
+  expect(inspect).toHaveBeenCalledWith(finish.routes);
+  expect(order).toEqual(["write_file", "run_command", "inspect"]);
+});
+
+it("probes explicitly requested pages even when the agent skipped their files", () => {
+  const requested = requestedPages("Required routes: /, /team, /team/about.\nPages: /api/reset, //other, /../x, /a?b");
+  expect(requested).toEqual(["/", "/team", "/team/about"]);
+  expect(finishRequest({ ...batch, requested })?.routes).toContain("/team");
+  expect(finishRequest({ ...batch, requested: Array.from({ length: 11 }, (_, i) => "/" + i) })).toBeNull();
+});
+
+it("keeps partial streams, denied writes, failed commands and empty projects in the loop", () => {
+  for (const change of [
+    { completeStream: false }, { savedWrites: 0 }, { passedFinalCommand: false },
+    { changedPaths: new Set<string>() }, { calls: batch.calls.map(c => ({ ...c, truncatedJson: true })) },
+    { calls: [...batch.calls].reverse() },
+  ]) expect(finishRequest({ ...batch, ...change })).toBeNull();
+});
+
+it("rejects implicit completion, unsafe paths and builds in other directories", () => {
+  for (const change of [
+    { finish: undefined }, { directory: "demo" }, { background: true },
+    { command: "npm run build || true" }, { command: "npm run dev" },
+    ...["//example.org", "/../other", "/?q=x", "/a//b", "https://example.org"].map(path =>
+      ({ finish: { ...command.finish, routes: [path] } })),
+  ]) expect(finishRequest({ ...batch, calls: [call("run_command", { ...command, ...change })], savedWrites: 0 })).toBeNull();
+});
+
+it("returns failures to the agent and never treats HTTP alone as browser verification", async () => {
+  expect(await verifyFinish(["/"], async () => "Route failed", () => true)).toBe("Route failed");
+  expect(await verifyFinish(["/"], async () => null, () => false)).toContain("unavailable");
+});

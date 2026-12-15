@@ -707,6 +707,10 @@ export function WorkspaceClient({
         try {
           const response = await fetch(`/api/projects/${initialProject.id}/preview`, { cache: "no-store" });
           const payload = await response.json();
+          if (payload.incompleteBuild && !cancelled) {
+            setIsPreviewReconnecting(false);
+            return;
+          }
           if (response.ok && typeof payload.url === "string") {
             if (cancelled) return;
             setVisualBridgeReady(false);
@@ -1258,7 +1262,7 @@ export function WorkspaceClient({
           ...current,
           previewUrl: event.url,
           sandboxId: event.sandboxId ?? current.sandboxId,
-          status: "ready",
+          status: "building",
         }));
         setActiveTab("preview");
         setLastTab("preview");
@@ -1310,7 +1314,8 @@ export function WorkspaceClient({
         }
         setProject((current) => ({
           ...current,
-          status:
+          ...(event.incompleteBuild && !event.previousPreview ? { previewUrl: null } : {}),
+          status: event.incompleteBuild ? "error" :
             current.status === "published" || current.publishedAt
               ? "published"
               : event.chatMode === "plan" && !current.previewUrl
@@ -1326,6 +1331,7 @@ export function WorkspaceClient({
                   metadata: {
                     ...message.metadata,
                     streaming: false,
+                    ...(event.incompleteBuild ? { incompleteBuild: true, previousPreview: event.previousPreview } : {}),
                     ...(event.changedPaths ? { changedPaths: event.changedPaths } : {}),
                     ...(event.fileChanges ? { fileChanges: event.fileChanges } : {}),
                     ...(event.activity ? { activity: event.activity } : {}),
@@ -2143,7 +2149,9 @@ export function WorkspaceClient({
                   const messageSelections = message.role === "user" ? visualSelectionsFor(message) : [];
                   const checkpoint = checkpointCanRestore(message);
                   const wasRestored = typeof message.metadata.restoredAt === "string";
-                  const previousUserMessage = message.metadata.error === true
+                  const incompleteBuild = message.role === "assistant" &&
+                    (message.metadata.incompleteBuild === true || message.content.startsWith("## Build checkpoint"));
+                  const previousUserMessage = message.metadata.error === true || incompleteBuild
                     ? [...messages.slice(0, messageIndex)].reverse().find((item) => item.role === "user")
                     : undefined;
                   const isToolLimitError = message.metadata.error === true
@@ -2160,7 +2168,8 @@ export function WorkspaceClient({
                           {changeSummary ? (
                             <div className="change-summary-card">
                               <div className="flex items-center gap-2">
-                                <span className="grid size-6 place-items-center rounded-md bg-emerald-400/12 text-emerald-300"><Check className="size-3.5" /></span>
+                                {incompleteBuild ? <AlertCircle className="size-4 text-amber-300" /> :
+                                  <span className="grid size-6 place-items-center rounded-md bg-emerald-400/12 text-emerald-300"><Check className="size-3.5" /></span>}
                                 <strong>{changeSummary}</strong>
                                 {wasRestored ? <span className="checkpoint-restored">Restored</span> : null}
                               </div>
@@ -2266,20 +2275,20 @@ export function WorkspaceClient({
                               </button>
                             </div>
                           ) : null}
-                          {message.metadata.error === true && previousUserMessage ? (
+                          {(message.metadata.error === true || (incompleteBuild && isLatestMessage)) && previousUserMessage ? (
                             <button
                               type="button"
                               className="retry-build-button"
                               disabled={isBuilding}
                               onClick={() => void submitPrompt(
-                                isToolLimitError
+                                isToolLimitError || incompleteBuild
                                   ? "Continue and complete the previous request from the existing project files. Inspect what is already implemented, finish the missing requirements, run checks, and repair the live preview."
                                   : previousUserMessage.content,
                                 attachmentIdsFor(previousUserMessage),
                                 visualSelectionsFor(previousUserMessage),
                               )}
                             >
-                              <RotateCcw className="size-3.5" /> {isToolLimitError ? "Continue build" : "Retry this build"}
+                              <RotateCcw className="size-3.5" /> {isToolLimitError || incompleteBuild ? "Continue build" : "Retry this build"}
                             </button>
                           ) : null}
                         </div>
@@ -2774,6 +2783,13 @@ export function WorkspaceClient({
                             </div>
                           ) : null}
                           <div className="preview-floating-tools"><button type="button" aria-label="Copy preview URL" title="Copy preview URL" onClick={() => { void navigator.clipboard.writeText(currentPreviewUrl); toast.success("Preview link copied."); }}><Copy className="size-4" /></button></div>
+                        </div>
+                      ) : project.status === "error" && !isPreviewReconnecting ? (
+                        <div className="preview-placeholder" role="status">
+                          <div className="preview-empty-state">
+                            <h2>Preview needs attention</h2>
+                            <p>Continue the build in chat to repair and verify the homepage.</p>
+                          </div>
                         </div>
                       ) : <PreviewPlaceholder reconnecting={isPreviewReconnecting} />}
 

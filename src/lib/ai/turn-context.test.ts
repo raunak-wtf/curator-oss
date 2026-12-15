@@ -32,6 +32,14 @@ it("keeps the latest large parallel wave available after compaction", () => {
   });
   expect(result.slice(1)).toEqual(wave);
 });
+it("keeps a completed tool wave together with a trailing output-limit reminder", () => {
+  const wave = batch(["a","b","c","d"], "write_file", "Saved");
+  const reminder: Message = { role: "user", content: "Retry only missing work." };
+  const result = compactAgentMessages([...wave, reminder], {
+    originalPrompt: "start", mode: "build", changedFiles: [], unresolvedErrors: [], verifiedChecks: [],
+  });
+  expect(result.slice(1)).toEqual([...wave, reminder]);
+});
 it("combines outstanding checks without requesting another successful build", () => {
   const message = completionReminders({buildPassed:true, previewReady:false, reviewDesign:true, guideRead:true, inspected:false});
   expect(message).toContain("inspect_preview");

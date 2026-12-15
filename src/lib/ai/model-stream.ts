@@ -50,6 +50,26 @@ export type StreamChunkLike = {
   }>;
 };
 
+/** Normalize a buffered retry without joining it to any prior streamed output. */
+export async function* bufferedCompletion(response: {
+  usage?: StreamChunkLike["usage"];
+  choices: Array<{ finish_reason: string; message: {
+    content: string | null;
+    tool_calls?: Array<{ id: string; type: string; function?: { name: string; arguments: string } }>;
+  } }>;
+}): AsyncIterable<StreamChunkLike> {
+  const choice = response.choices[0];
+  if (!choice) return;
+  yield {
+    usage: response.usage,
+    choices: [{ finish_reason: choice.finish_reason, delta: {
+      content: choice.message.content,
+      tool_calls: choice.message.tool_calls?.flatMap((call, index) =>
+        call.type === "function" && call.function ? [{ index, id: call.id, function: call.function }] : []),
+    } }],
+  };
+}
+
 export class ModelStreamTimeoutError extends Error {
   readonly kind: "first_chunk_timeout" | "chunk_stall_timeout" | "turn_timeout" | "empty_stream";
 
@@ -210,7 +230,7 @@ export type StreamDiagnostics = {
 };
 
 export type StreamTurnOptions = {
-  createStream: (signal: AbortSignal, reduceReasoning: boolean) => Promise<AsyncIterable<StreamChunkLike>>;
+  createStream: (signal: AbortSignal, reduceReasoning: boolean, previousEmpty: boolean) => Promise<AsyncIterable<StreamChunkLike>>;
   onDiagnostic?: (data: StreamDiagnostics) => void;
   deadlineMs?: number;
   extendedTurnTimeoutMs?: number;
@@ -259,7 +279,8 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
 
     try {
       const iterable = await waitForStream(
-        () => options.createStream(controller.signal, reduceReasoning), controller, deadline,
+        () => options.createStream(controller.signal, reduceReasoning,
+          lastError instanceof ModelStreamTimeoutError && lastError.kind === "empty_stream"), controller, deadline,
         firstChunkTimeoutMs, "first_chunk_timeout",
       );
       const iterator = iterable[Symbol.asyncIterator]();

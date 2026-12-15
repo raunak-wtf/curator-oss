@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildDeadline, inspectionAdvice, isInspection, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
+import { approvedCloudPrompt } from "../agent-questions";
+import { resolveAdaptiveTurnBudget } from "./loop-guard";
+import { repairTurns, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
 import { streamModelTurnWithRetry } from "./model-stream";
 
 describe("bounded progress and recovery", () => {
+  it("reduces batch size after provider cutoffs within useful bounds", () => {
+    expect(outputLimitAdvice(0)).toContain("1200 characters");
+    expect(outputLimitAdvice(4000)).toContain("2600 characters");
+    expect(outputLimitAdvice(100000)).toContain("6000 characters");
+  });
   it("only falls back for relevant provider field rejections", () => {
     const error = Object.assign(Error("请求中存在目标接口不支持的字段"), { status: 400 });
     expect(unsupportedStreamOptions("olympus/apex", error)).toBe(true);
@@ -32,6 +39,21 @@ describe("bounded progress and recovery", () => {
       expect(createStream).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });
+  it("keeps a delayed Apex tool stream after the opening role chunk", async () => {
+    vi.useFakeTimers();
+    try {
+      const createStream = vi.fn(async () => (async function* () {
+        yield { choices: [{ delta: {} }] };
+        await new Promise(resolve => setTimeout(resolve, 41000));
+        yield { choices: [{ delta: { tool_calls: [{ index: 0, id: "id",
+          function: { name: "read_file", arguments: '{"path":"page.tsx"}' } }] }, finish_reason: "tool_calls" }] };
+      })());
+      const result = streamModelTurnWithRetry({ createStream, ...streamPolicy("olympus/apex", 90000) });
+      await vi.advanceTimersByTimeAsync(42000);
+      expect((await result).calls[0].function.name).toBe("read_file");
+      expect(createStream).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
   it("skips retries that leave no useful execution window", async () => {
     const createStream = vi.fn(async () => { throw Object.assign(Error("busy"), {status:503}); });
     await expect(streamModelTurnWithRetry({
@@ -52,5 +74,31 @@ describe("bounded progress and recovery", () => {
     expect(isInspection("unknown")).toBe(false);
     expect(inspectionAdvice(true,true,false)).toContain("inspect_preview");
     expect(inspectionAdvice(true,true,true)).toContain("Summarize");
+  });
+});
+
+describe("build completion gates", () => {
+  it("preserves full-stack capacity after Cloud approval, including an existing sandbox", () => {
+    const input = { mode: "build" as const, isNewProject: false, cloudFeaturesCount: 0, hasVisualSelections: false };
+    const prompt = approvedCloudPrompt(["database", "auth", "storage"]);
+    expect(resolveAdaptiveTurnBudget({ ...input, prompt })).toMatchObject({ category: "fullstack_new", hardBudget: 30 });
+    expect(resolveAdaptiveTurnBudget({ ...input, prompt: "Update my logo" }).category).toBe("localized_edit");
+  });
+
+  it("grants a single repair window only on recent progress with time left", () => {
+    expect(repairTurns(false, 90_000, 80_000, 180_000)).toBe(4);
+    expect(repairTurns(true, 90_000, 80_000, 180_000)).toBe(0);
+    expect(repairTurns(false, 90_000, 10_000, 180_000)).toBe(0);
+    expect(repairTurns(false, 90_000, 80_000, 95_000)).toBe(0);
+    expect(repairTurns(false, 100, 0, 180_000)).toBe(0);
+  });
+
+  it("never promotes a partial or HTTP-only result to a finished build", () => {
+    expect(verificationFailure(false, true, "clean")).toMatch(/production/);
+    expect(verificationFailure(true, false, "clean")).toMatch(/server/);
+    for (const state of ["unchecked", "unavailable", "issues"]) {
+      expect(verificationFailure(true, true, state)).toMatch(/browser/);
+    }
+    expect(verificationFailure(true, true, "clean")).toBeNull();
   });
 });
