@@ -345,7 +345,8 @@ export async function generateProjectName(
         {
           model: targetModel,
           temperature: 0.3,
-          max_tokens: 32,
+          // Some providers count reasoning against this limit before returning the title.
+          max_tokens: 512,
           messages: [
             { role: "system", content: system },
             { role: "user", content: user },
