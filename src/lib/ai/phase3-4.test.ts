@@ -572,7 +572,7 @@ describe("partitionToolCallBatches", () => {
     const batches = partitionToolCallBatches([
       mkCall("1", "list_files", {}),
       mkCall("2", "read_file", { path: "package.json" }),
-      mkCall("3", "read_design_guide", { topic: "core" }),
+      mkCall("3", "read_design_guide", { topic: "taste-skill" }),
     ]);
     expect(batches).toHaveLength(1);
     expect(batches[0]?.mode).toBe("parallel_read");

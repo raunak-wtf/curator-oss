@@ -184,15 +184,12 @@ The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Nex
 
 ### Native Design Intelligence & Golden Frontend Scaffold
 - **Automatic, Contextual Activation**:
-  - Frontend generation and meaningful UI edits automatically receive a compact, domain-specific design blueprint from `src/lib/ai/frontend-design-blueprint.ts`; backend-only work receives no design overhead.
-  - The blueprint classifies the surface and product family, then establishes a visual north star, composition strategy, semantic color roles, typography, responsive intent, interaction states, and only the relevant lazy-loaded design playbooks.
-- **Six Integrated Design Foundations**:
-  - Taste Skill provides primary art direction; Design-to-Code handles visual reference reconstruction; Impeccable drives critique and polish; Anthropic Frontend Design and Theme Factory inform distinctive identity and tokens; Oil UI adds concrete visual directions and fresh-eyes review.
-  - These methods are adapted into Curator's own internal skill runtime under `src/lib/ai/skills/`; users do not install or manually invoke them, and they are excluded from Security mode.
+  - Build and Plan use native adaptations of Anthropic Frontend Design and Taste Skill. Both activate automatically for frontend work and stay out of Security mode.
+  - New projects explore different approaches to composition, color and type using a stable project ID. Explicit instructions, visual references and existing design systems take priority.
 - **Versioned Scaffold 2.0.0**:
   - Genuinely new projects receive a deterministic Next.js/Tailwind foundation with Geist, Lucide, semantic light/dark design tokens, focus and coarse-pointer accessibility, reduced-motion behavior, and reusable Button, Field/Input, Skeleton, and Empty State primitives.
   - New apps start with the base frontend scaffold. Database, Better Auth, Storage, and Email are added when the requested features need them and the owner approves Cloud. Static landing pages can go straight to the preview.
-- **Rendered Completion Gate**:
+  - For substantial UI changes the agent is prompted to inspect key routes, repair visible problems and verify the result. Reading a guide is optional.
   - Substantive frontend work must load an appropriate design guide and inspect the rendered key routes after the last edit. The agent critiques hierarchy, typography, spacing, responsive composition, overflow, states, and generic AI patterns, fixes the highest-impact issues, then completes normal production-build and runtime verification.
 
 ---
@@ -579,12 +576,8 @@ Keep provider keys on the server. Use the existing store, sandbox, and storage m
 
 Curator's internal design guides adapt ideas from these projects. Their source references are also recorded alongside the relevant skill implementations.
 
-- [Taste Skill](https://github.com/Leonxlnx/taste-skill) provides art-direction and composition foundations.
-- [Design-to-Code](https://github.com/Atharvsinh-codez/skills) informs reference analysis and layout reconstruction.
-- [Impeccable](https://github.com/pbakaus/impeccable) informs design critique and refinement.
-- [Anthropic Skills](https://github.com/anthropics/skills) provides frontend-design and theme-factory foundations.
-- [Oil UI](https://github.com/oil-oil/oil-ui) informs visual direction and review.
-- [ObsidianUI](https://www.obsidianui.dev/components) informs the on-demand component and motion playbook, including directional actions, image-led rows, accessible media tracks, and reduced-motion behavior.
+- [Anthropic Frontend Design](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md) informs visual identity, typography and composition.
+- [Taste Skill](https://github.com/Leonxlnx/taste-skill) informs brief-led direction selection, responsive layout and rendered review.
 
 ## Support the project
 

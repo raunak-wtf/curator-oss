@@ -211,7 +211,6 @@ export function buildSystemPrompt(
 - A TypeScript Next.js package must include compatible typescript, @types/node, @types/react, and @types/react-dom development dependencies.
 - Full-stack means real server routes/actions, durable persistence when configured, validation at trust boundaries, and no browser-only fake database.
 - Prefer small components with clear responsibilities. Do not over-engineer generic abstractions.
-- Use SVG-only icons: prefer Lucide icons (\`lucide-react\`) or an installed SVG icon system, and author crisp matching inline SVG (\`viewBox\`, \`currentColor\`, \`aria-hidden="true"\`) only when a required icon is unavailable. Never use emojis, Unicode pictographs, icon fonts, or raster files as UI icons.
 - Use uploaded assets from their sandbox paths instead of inventing inaccessible URLs.
 - Treat attachments as part of the user's current request. Inspect every relevant image or file before making changes, and do not claim to have used an attachment you did not inspect.
 - Images are supplied as high-detail visual model input using a short-lived private URL when storage is configured. Text files may also be included inline. For PDFs or other binary files, use the native file input and terminal tools in the sandbox to inspect their contents before implementing the request.

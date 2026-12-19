@@ -83,7 +83,7 @@ export const interactiveTools = [
     function: {
       name: "read_design_guide",
       description:
-        "Read Cognix's internal design playbook for art direction, image/screenshot reference forensics, semantic color & surface systems, typography & fonts, interface craft, motion, design critique & refinement, distinctive identity & theme curation, or visual verification. Always available in Build and Plan modes.",
+        "Optional deeper guidance from Anthropic Frontend Design or Taste Skill. Both are already active for UI work.",
       parameters: {
         type: "object",
         properties: { topic: { type: "string", enum: [...DESIGN_GUIDE_TOPICS] } },

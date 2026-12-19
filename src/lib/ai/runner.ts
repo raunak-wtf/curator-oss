@@ -495,7 +495,8 @@ export async function runAgent(input: {
   const frontendBlueprint = !security
     ? createFrontendDesignBlueprint({
         prompt,
-        isNewProject: isNewProjectRequest,
+        projectId: project.id,
+        isNewProject: !repository && (isNewProjectRequest || Boolean(scaffoldAppliedNote)),
         hasVisualReference,
       })
     : null;
@@ -511,7 +512,7 @@ export async function runAgent(input: {
           secretNames: cloudState.secretNames,
         })
       : planMode
-        ? buildPlanSystemPrompt(project, projectRoot, stagedAttachments.map((item) => item.attachment), input.skills, cloudState)
+        ? buildPlanSystemPrompt(project, projectRoot, stagedAttachments.map((item) => item.attachment), input.skills, cloudState) + (frontendBlueprintContext ? "\n\n" + frontendBlueprintContext : "")
         : `${buildSystemPrompt(project, projectRoot, stagedAttachments.map((item) => item.attachment), input.skills, cloudState, repository)}${frontendBlueprintContext ? `\n\n${frontendBlueprintContext}` : ""}${githubSyncNote ? `\n\n${githubSyncNote}` : ""}${scaffoldAppliedNote ? `\n\n${scaffoldAppliedNote}` : ""}`;
 
   let messages: ChatCompletionMessageParam[] = [
@@ -655,7 +656,6 @@ export async function runAgent(input: {
   let runtimeVerifiedClean = false;
   let completionNudges = 0;
   let designVerificationNudgeSent = false;
-  let designGuideRead = false;
   let frontendPreviewInspected = false;
   const boundedAgentEnabled = isBoundedAgentEnabled();
   const timedBuild = boundedAgentEnabled && !security && !planMode;
@@ -883,7 +883,6 @@ export async function runAgent(input: {
     totalCompletionTokens = resume.totalCompletionTokens;
     modelTurnsExecuted = resume.modelTurnsExecuted;
     completionNudges = resume.completionNudges;
-    designGuideRead = resume.designGuideRead;
     maxAgentTurns = resume.maxAgentTurns;
     unresolvedErrors.push(...resume.unresolvedErrors);
     await emit({ type: "status", label: `Resuming from saved turn ${resume.nextTurn}` });
@@ -897,7 +896,7 @@ export async function runAgent(input: {
       usedTools, activitySequence, activity: runActivity.slice(-100),
       commands: terminal.commands, stats: terminal.stats,
       totalPromptTokens, totalCachedPromptTokens, totalCompletionTokens, modelTurnsExecuted,
-      completionNudges, designGuideRead, unresolvedErrors: unresolvedErrors.slice(-6),
+      completionNudges, unresolvedErrors: unresolvedErrors.slice(-6),
     });
     await input.checkpoint("ready", payload);
   }
@@ -1194,7 +1193,7 @@ export async function runAgent(input: {
       }
       if (!security && !planMode && turn < maxAgentTurns - 1) {
         const reviewDesign = frontendBlueprint?.depth === "deep"
-          && (!designGuideRead || !frontendPreviewInspected)
+          && !frontendPreviewInspected
           && !designVerificationNudgeSent
           && !(boundedAgentEnabled && (Date.now() - runStartedAt) >= buildTimeBudget.softWrapUpMs);
         const needsBuildCheck = (!previewReady || !productionBuildPassed) && completionNudges < 2;
@@ -1206,7 +1205,7 @@ export async function runAgent(input: {
             content: completionReminders({
               buildPassed: !needsBuildCheck || productionBuildPassed,
               previewReady: !needsBuildCheck || previewReady,
-              reviewDesign, guideRead: designGuideRead, inspected: frontendPreviewInspected,
+              reviewDesign, inspected: frontendPreviewInspected,
             }),
           });
           continue;
@@ -1438,9 +1437,6 @@ export async function runAgent(input: {
           interactiveSummary = "Needs attention: invalid question";
         }
         await emit({ type: "tool_result", id: activityId, name: call.function.name, summary: interactiveSummary });
-        if (call.function.name === "read_design_guide" && !interactiveSummary.startsWith("Needs attention")) {
-          designGuideRead = true;
-        }
         runActivity.push({
           id: activityId,
           name: call.function.name,

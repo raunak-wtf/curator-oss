@@ -26,7 +26,6 @@ export type TurnCheckpoint = {
   totalCompletionTokens: number;
   modelTurnsExecuted: number;
   completionNudges: number;
-  designGuideRead: boolean;
   unresolvedErrors: string[];
 };
 

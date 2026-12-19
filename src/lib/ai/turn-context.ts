@@ -35,14 +35,12 @@ export function completionReminders(state: {
   buildPassed: boolean;
   previewReady: boolean;
   reviewDesign: boolean;
-  guideRead: boolean;
   inspected: boolean;
 }) {
   const tasks: string[] = [];
   if (!state.buildPassed) tasks.push("Run npm run build and fix any failures.");
   if (!state.previewReady) tasks.push("Start or repair the preview on port 3000 if needed, check read_preview_console and call get_preview_url.");
   if (state.reviewDesign) {
-    if (!state.guideRead) tasks.push("Read the relevant design guide.");
     if (!state.inspected) tasks.push("Use inspect_preview on key routes. Fix layout and interaction issues, then recheck. Disclose unavailable browser checks.");
   }
   return tasks.join(" ");

@@ -100,30 +100,12 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("shared layout and styles");
   });
 
-  it("defines concrete phone, tablet, and desktop sizing rules", () => {
+  it("applies both frontend skills without prescribing a fixed layout", () => {
     const prompt = buildSystemPrompt(project, "/home/daytona/app");
-    expect(prompt).toContain("Phone: 390 px reference");
-    expect(prompt).toContain("Tablet: 768 px reference");
-    expect(prompt).toContain("1440 px as the reference");
-    expect(prompt).toContain("16 px on phones");
-    expect(prompt).toContain("44 px touch targets");
-    expect(prompt).toContain("240-280 px navigation");
-    expect(prompt).toContain("interaction-and-production-polish");
-    expect(prompt).toContain("page-level horizontal overflow");
-  });
-
-  it("applies product-specific design intelligence in Build mode", () => {
-    const prompt = buildSystemPrompt(project, "/home/daytona/app");
-    expect(prompt).toContain("## Built-in design intelligence system");
-    expect(prompt).toContain("always active in Build mode");
-    expect(prompt).toContain('<taste-skill name="product-art-direction">');
-    expect(prompt).toContain('<taste-skill name="visual-composition">');
-    expect(prompt).toContain('<taste-skill name="interaction-and-production-polish">');
-    expect(prompt).toContain("verified design language of an existing app take precedence");
-    expect(prompt).toContain("preserve that language and change only the requested surface");
-    expect(prompt).toContain("purple-on-black palettes");
-    expect(prompt).toContain("Every visible primary control, link, tab, filter, and form must perform its advertised action");
-    expect(prompt).not.toContain("Follow a Geist/Vercel product aesthetic");
+    expect(prompt).toContain("### Anthropic Frontend Design");
+    expect(prompt).toContain("### Taste Skill");
+    expect(prompt).toContain("mobile, tablet and desktop");
+    expect(prompt).not.toContain("240-280 px navigation");
   });
 
   it("composes built-in design intelligence with escaped user-requested skills", () => {

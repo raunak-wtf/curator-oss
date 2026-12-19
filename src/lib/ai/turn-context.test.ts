@@ -41,7 +41,7 @@ it("keeps a completed tool wave together with a trailing output-limit reminder",
   expect(result.slice(1)).toEqual([...wave, reminder]);
 });
 it("combines outstanding checks without requesting another successful build", () => {
-  const message = completionReminders({buildPassed:true, previewReady:false, reviewDesign:true, guideRead:true, inspected:false});
+  const message = completionReminders({buildPassed:true, previewReady:false, reviewDesign:true, inspected:false});
   expect(message).toContain("inspect_preview");
   expect(message).toContain("get_preview_url");
   expect(message).not.toMatch(/npm run build|design guide|install/i);
