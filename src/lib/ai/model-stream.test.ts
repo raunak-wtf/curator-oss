@@ -108,6 +108,127 @@ describe("stream deadlines and recovery", () => {
   });
 });
 
+describe("provider status retries", () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  const providerError = (status: number, extra: Record<string, unknown> = {}) =>
+    Object.assign(new Error(`${status} status code (no body)`), { status, ...extra });
+  const success = () => chunksFromArray([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+
+  it("waits about 5 s, 20 s and 40 s after fast 503 failures and succeeds on attempt 4", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const startedAt: number[] = [];
+    const statuses: string[] = [];
+    const createStream = vi.fn(async () => {
+      startedAt.push(Date.now());
+      if (startedAt.length < 4) throw providerError(503);
+      return success();
+    });
+    const result = streamModelTurnWithRetry({ createStream, maxAttempts: 3, statusThrottleMs: 0,
+      onStatus: (label) => { statuses.push(label); } });
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect((await result).content).toBe("ok");
+    expect(startedAt.slice(1).map((at, index) => at - startedAt[index])).toEqual([5_000, 20_000, 40_000]);
+    expect(statuses[0]).toBe("Model provider returned HTTP 503. Retrying in 5 s (2/4)…");
+  });
+
+  it("reports each provider wait and extends the deadline when waits are credited", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const waits: number[] = [];
+    let calls = 0;
+    const createStream = vi.fn(async () => {
+      calls += 1;
+      if (calls < 3) throw providerError(503);
+      return success();
+    });
+    const result = streamModelTurnWithRetry({
+      createStream, deadlineMs: Date.now() + 30_000, minimumRetryWindowMs: 15_000,
+      creditProviderWaits: true, onProviderWait: (ms) => { waits.push(ms); },
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await result).content).toBe("ok");
+    expect(waits).toEqual([5_000, 20_000]);
+  });
+
+  it("stops extending the deadline once the caller's credit is used up", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const waits: number[] = [];
+    const createStream = vi.fn(async () => { throw providerError(503); });
+    const result = streamModelTurnWithRetry({
+      createStream, deadlineMs: Date.now() + 30_000, minimumRetryWindowMs: 15_000,
+      creditProviderWaits: true, providerWaitCreditMs: 5_000, onProviderWait: (ms) => { waits.push(ms); },
+    });
+    const check = expect(result).rejects.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await check;
+    expect(createStream).toHaveBeenCalledTimes(2);
+    expect(waits).toEqual([5_000]);
+  });
+
+  it("gives up on the same failures when waits are not credited", async () => {
+    vi.useFakeTimers();
+    const onProviderWait = vi.fn();
+    const createStream = vi.fn(async () => { throw providerError(503); });
+    const result = streamModelTurnWithRetry({ createStream, deadlineMs: Date.now() + 30_000,
+      minimumRetryWindowMs: 15_000, onProviderWait });
+    const check = expect(result).rejects.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await check;
+    expect(createStream).toHaveBeenCalledTimes(2);
+    expect(onProviderWait).not.toHaveBeenCalled();
+  });
+
+  it("reports status, sanitized provider text and request id for a failed attempt", async () => {
+    vi.useFakeTimers();
+    const report = vi.fn();
+    const createStream = vi.fn(async () => {
+      throw providerError(503, { requestID: "req_123",
+        error: { message: "upstream overloaded", detail: "Bearer abc.def-123 sk-live1234567890" } });
+    });
+    const result = streamModelTurnWithRetry({ createStream, maxAttempts: 1, maxProviderAttempts: 1, onDiagnostic: report });
+    await expect(result).rejects.toMatchObject({ status: 503 });
+    const failed = report.mock.calls[0][0];
+    expect(failed).toMatchObject({ outcome: "failed", status: 503, requestId: "req_123" });
+    expect(failed.error).toContain("upstream overloaded");
+    expect(failed.error).toContain("503 status code");
+    expect(failed.error).not.toContain("abc.def-123");
+    expect(failed.error).not.toContain("live1234567890");
+  });
+
+  it("honors Retry-After of 30 seconds", async () => {
+    vi.useFakeTimers();
+    const startedAt: number[] = [];
+    const createStream = vi.fn(async () => {
+      startedAt.push(Date.now());
+      if (startedAt.length === 1) throw providerError(429, { headers: { "retry-after": "30" } });
+      return success();
+    });
+    const result = streamModelTurnWithRetry({ createStream });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect((await result).content).toBe("ok");
+    expect(startedAt[1] - startedAt[0]).toBe(30_000);
+  });
+
+  it("keeps the short backoff and attempt cap for first-chunk timeouts", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const startedAt: number[] = [];
+    const createStream = vi.fn(async () => {
+      startedAt.push(Date.now());
+      return new Promise<AsyncIterable<StreamChunkLike>>(() => {});
+    });
+    const result = streamModelTurnWithRetry({ createStream, firstChunkTimeoutMs: 1_000 });
+    const check = expect(result).rejects.toMatchObject({ kind: "first_chunk_timeout" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await check;
+    expect(createStream).toHaveBeenCalledTimes(3);
+    expect(startedAt.slice(1).map((at, index) => at - startedAt[index])).toEqual([1_800, 3_000]);
+  });
+});
+
 describe("model-stream resilience & retries", () => {
   it("retries automatically when a stream stalls mid-flight and succeeds on the next attempt", async () => {
     let calls = 0;

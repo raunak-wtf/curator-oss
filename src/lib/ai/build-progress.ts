@@ -3,6 +3,39 @@ export function repairTurns(used: boolean, elapsed: number, progress: number, st
   return !used && progress > 0 && elapsed - progress <= 60_000 && stop - elapsed >= 15_000 ? 4 : 0;
 }
 
+/** Once per run, build unbuilt changes at the turn or time cap and share the repair window. */
+export function capRecovery(input: {
+  used: boolean; changed: boolean; built: boolean; buildStale: boolean;
+  repairUsed: boolean; elapsedMs: number; progressMs: number; stopMs: number;
+}) {
+  if (input.used || !input.changed || input.built) return null;
+  const modelTurns = repairTurns(input.repairUsed, input.elapsedMs, input.progressMs, input.stopMs);
+  return input.buildStale || modelTurns ? { runBuild: input.buildStale, modelTurns } : null;
+}
+
+/** The last root build no longer proves the files: none ran, files changed, or a later command could change them. */
+export function capBuildStale(input: { attemptedRootBuild: boolean; dirtyAfterBuild: boolean; commandAfterBuild: boolean }) {
+  return !input.attemptedRootBuild || input.dirtyAfterBuild || input.commandAfterBuild;
+}
+
+/**
+ * Whether a run that stops without tool calls is complete. A run with nothing to verify is complete,
+ * except a clone run, which must write the reconstruction. A Continue run inherits the previous run's
+ * unverified files, so it always needs verification.
+ */
+export function stoppedRunComplete(input: {
+  security: boolean; planMode: boolean; cloneRun: boolean; changed: boolean; continued: boolean; verification: string | null;
+}) {
+  if (input.security || input.planMode) return true;
+  if (!input.changed && !input.continued) return !input.cloneRun;
+  return input.verification === null;
+}
+
+/** Clone runs get at least 24 turns and 480 s, because REA-Web reconstruction reads large references. */
+export function cloneBudget<T extends { turns: number }>(base: T): T & { category: "frontend_new"; ms: number } {
+  return { ...base, category: "frontend_new", turns: Math.max(base.turns, 24), ms: 480_000 };
+}
+
 export function verificationFailure(built: boolean, runtime: boolean, browser: string) {
   if (!built) return "The production build has not passed.";
   if (!runtime) return "Live route or server checks have not passed.";

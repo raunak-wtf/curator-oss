@@ -40,10 +40,26 @@ export function getBuildTimeBudgetMs(env: FlagEnv = process.env): number {
   return Math.max(90_000, Math.min(600_000, Math.trunc(parsed)));
 }
 
+export const DEFAULT_MODEL_TPM_SOFT_LIMIT = 170_000;
+
+/**
+ * Soft prompt-token budget per minute shared by every run in one process. 0 disables pacing.
+ * The window is per process, so divide the provider's per-key limit across workers and the web server.
+ */
+export function getModelTokensPerMinuteLimit(env: FlagEnv = process.env): number {
+  const raw = env.COGNIX_MODEL_TPM_SOFT_LIMIT?.trim().toLowerCase();
+  if (!raw) return DEFAULT_MODEL_TPM_SOFT_LIMIT;
+  if (raw === "0" || raw === "off" || raw === "false") return 0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_MODEL_TPM_SOFT_LIMIT;
+  return Math.max(10_000, Math.min(2_000_000, Math.trunc(parsed)));
+}
+
 export function getPerformanceArchitectureMetadata(env: FlagEnv = process.env) {
   return {
     scaffoldVersion: SCAFFOLD_TEMPLATE_VERSION,
     buildTimeBudgetMs: getBuildTimeBudgetMs(env),
+    modelTokensPerMinuteLimit: getModelTokensPerMinuteLimit(env),
     flags: {
       scaffoldBootstrap: isScaffoldBootstrapEnabled(env),
       boundedAgent: isBoundedAgentEnabled(env),

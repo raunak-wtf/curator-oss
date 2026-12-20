@@ -122,6 +122,45 @@ export function isRetryableModelError(error: unknown): boolean {
   );
 }
 
+/** Numeric HTTP status carried by a provider SDK error, or null. */
+export function providerStatus(error: unknown): number | null {
+  if (!error || typeof error !== "object" || !("status" in error)) return null;
+  return typeof error.status === "number" && Number.isFinite(error.status) ? error.status : null;
+}
+
+/** 429 and retryable 5xx responses come from the provider gateway, usually a per-minute limit. */
+function isProviderStatusError(error: unknown): boolean {
+  const status = providerStatus(error);
+  return status !== null && (status === 429 || (status >= 500 && RETRYABLE_HTTP_STATUSES.has(status)));
+}
+
+/** Removes bearer tokens and API-key-shaped strings so provider errors can be logged. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replace(/\b(sk|rk|pk)-[A-Za-z0-9_-]{6,}/g, "$1-[redacted]");
+}
+
+/** Provider error text for logs: message plus the parsed response body, redacted and capped at 500 characters. */
+export function providerErrorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  let body = "";
+  if (error && typeof error === "object" && "error" in error && error.error !== undefined && error.error !== null) {
+    try {
+      body = typeof error.error === "string" ? error.error : JSON.stringify(error.error);
+    } catch {
+      body = "";
+    }
+  }
+  const combined = body && !message.includes(body) ? `${message} ${body}`.trim() : message;
+  return redactSecrets(combined).slice(0, 500);
+}
+
+function providerRequestId(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("requestID" in error)) return undefined;
+  return typeof error.requestID === "string" && error.requestID ? error.requestID : undefined;
+}
+
 function retryAfterMsFromError(error: unknown): number | null {
   if (!error || typeof error !== "object" || !("headers" in error) || !error.headers) return null;
   const headers = error.headers as { get?: (name: string) => string | null } | Record<string, unknown>;
@@ -134,7 +173,7 @@ function retryAfterMsFromError(error: unknown): number | null {
   if (!raw) return null;
   const seconds = Number.parseFloat(raw);
   if (Number.isFinite(seconds) && seconds > 0) {
-    return Math.min(Math.ceil(seconds * 1_000), 15_000);
+    return Math.min(Math.ceil(seconds * 1_000), 60_000);
   }
   return null;
 }
@@ -227,6 +266,10 @@ export type StreamDiagnostics = {
   outcome: "completed" | "recovered" | "failed";
   reason: string;
   usage: StreamUsage | null;
+  status: number | null;
+  /** Sanitized provider error text on failed attempts. */
+  error?: string;
+  requestId?: string;
 };
 
 export type StreamTurnOptions = {
@@ -242,27 +285,41 @@ export type StreamTurnOptions = {
   chunkStallTimeoutMs?: number;
   turnTimeoutMs?: number;
   baseBackoffMs?: readonly number[];
+  /** Waits after provider 429/5xx responses. Long enough in total to outlast a one-minute limit window. */
+  providerBackoffMs?: readonly number[];
+  maxProviderAttempts?: number;
+  /** Extend the deadline by each provider wait so waiting does not consume the turn window. */
+  creditProviderWaits?: boolean;
+  /** Most wait this call may add to its deadline in total, so it matches the caller's remaining credit. */
+  providerWaitCreditMs?: number;
+  /** Receives the credited part of each provider wait. */
+  onProviderWait?: (ms: number) => void | Promise<void>;
   statusThrottleMs?: number;
 };
 
 const DEFAULT_BACKOFF_MS = [800, 2_000] as const;
+const DEFAULT_PROVIDER_BACKOFF_MS = [5_000, 20_000, 40_000] as const;
 
 export async function streamModelTurnWithRetry(options: StreamTurnOptions): Promise<StreamTurnResult> {
   const maxAttempts = options.maxAttempts ?? 3;
+  const maxProviderAttempts = Math.max(maxAttempts, options.maxProviderAttempts ?? 4);
   const firstChunkTimeoutMs = options.firstChunkTimeoutMs ?? 35_000;
   const chunkStallTimeoutMs = options.chunkStallTimeoutMs ?? 25_000;
   const turnTimeoutMs = options.turnTimeoutMs ?? 110_000;
   const backoff = options.baseBackoffMs ?? DEFAULT_BACKOFF_MS;
+  const providerBackoff = options.providerBackoffMs ?? DEFAULT_PROVIDER_BACKOFF_MS;
   const statusThrottleMs = options.statusThrottleMs ?? 1_800;
 
   let lastError: unknown;
   let reduceReasoning = false;
+  let providerFailures = 0;
+  let limit = options.deadlineMs ?? Infinity;
+  let creditLeft = Math.max(0, options.providerWaitCreditMs ?? Infinity);
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  for (let attempt = 1; ; attempt += 1) {
     await options.onAttempt?.(attempt);
     const controller = new AbortController();
     const started = Date.now();
-    const limit = options.deadlineMs ?? Infinity;
     let deadline = Math.min(started + turnTimeoutMs, limit);
     let firstChunkMs: number | null = null;
     let reasoningChunks = 0;
@@ -271,9 +328,13 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
     let chunkCount = 0;
     let usage: StreamUsage | null = null;
     const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
-    const report = (outcome: StreamDiagnostics["outcome"], reason: string) =>
+    const report = (outcome: StreamDiagnostics["outcome"], reason: string, error?: unknown) => {
+      const requestId = error === undefined ? undefined : providerRequestId(error);
       options.onDiagnostic?.({ attempt, durationMs: Date.now() - started, firstChunkMs,
-        chunkCount, reasoningChunks, outcome, reason, usage });
+        chunkCount, reasoningChunks, outcome, reason, usage, status: providerStatus(error),
+        ...(error === undefined ? {} : { error: providerErrorText(error) }),
+        ...(requestId ? { requestId } : {}) });
+    };
     const failureKind = (error: unknown) =>
       error instanceof ModelStreamTimeoutError ? error.kind : "provider_error";
 
@@ -404,23 +465,29 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
         usage,
       };
     } catch (error) {
-      report("failed", failureKind(error));
+      report("failed", failureKind(error), error);
       if (reasoningChunks && error instanceof ModelStreamTimeoutError) reduceReasoning = true;
       lastError = error;
-      if (attempt >= maxAttempts || !isRetryableModelError(error)) {
+      const provider = isProviderStatusError(error);
+      if (provider) providerFailures += 1;
+      // Provider rejections usually clear after a one-minute window, so they get more, longer waits.
+      const attemptCap = provider ? maxProviderAttempts : maxAttempts;
+      if (attempt >= attemptCap || !isRetryableModelError(error)) {
         throw error;
       }
 
       const explicitWait = retryAfterMsFromError(error);
-      const baseWait = backoff[Math.min(attempt - 1, backoff.length - 1)] ?? 4_000;
+      const schedule = provider ? providerBackoff : backoff;
+      const index = provider ? providerFailures - 1 : attempt - 1;
+      const baseWait = schedule[Math.min(index, schedule.length - 1)] ?? 4_000;
       const jitter = Math.floor(Math.random() * 350);
       const delayMs = explicitWait ?? baseWait + jitter;
 
+      const credited = provider && options.creditProviderWaits === true ? Math.min(delayMs, creditLeft) : 0;
+      limit += credited;
+      creditLeft -= credited;
       if (Date.now() + delayMs + (options.minimumRetryWindowMs ?? 0) >= limit) throw error;
-      const statusCode =
-        error && typeof error === "object" && "status" in error && typeof error.status === "number"
-          ? error.status
-          : null;
+      const statusCode = providerStatus(error);
       const reason =
         error instanceof ModelStreamTimeoutError
           ? error.kind === "first_chunk_timeout"
@@ -433,12 +500,14 @@ export async function streamModelTurnWithRetry(options: StreamTurnOptions): Prom
             : "Temporary model connection hiccup";
 
       if (options.onStatus) {
-        await options.onStatus(`${reason} — retrying (${attempt + 1}/${maxAttempts})…`);
+        const seconds = Math.max(1, Math.round(delayMs / 1_000));
+        await options.onStatus(provider
+          ? `${statusCode === 429 ? "Model rate limit reached (HTTP 429)" : `Model provider returned HTTP ${statusCode}`}. Retrying in ${seconds} s (${attempt + 1}/${attemptCap})…`
+          : `${reason} — retrying (${attempt + 1}/${maxAttempts})…`);
       }
+      if (credited > 0) await options.onProviderWait?.(credited);
 
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
-
-  throw lastError instanceof Error ? lastError : new Error("Model stream failed after retries.");
 }

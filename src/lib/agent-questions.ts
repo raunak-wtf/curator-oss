@@ -49,6 +49,10 @@ export function approvedCloudPrompt(features: CloudFeature[]) {
   return `I approved Cognix Cloud for ${features.join(", ")}. Continue my original build using those services, run the production build, and update the preview.`;
 }
 
+/** Sent by the Continue build button after a checkpoint or a tool-limit error. */
+export const CONTINUE_BUILD_PROMPT =
+  "Continue and complete the previous request from the existing project files. Inspect what is already implemented, finish the missing requirements, run checks, and repair the live preview.";
+
 export const CLOUD_DECLINED_PROMPT =
   "Don't turn on Cognix Cloud for now. Continue without a database, file storage, sign-in, or email, and tell me what that leaves out.";
 

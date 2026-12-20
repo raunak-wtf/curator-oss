@@ -9,17 +9,25 @@ import type { ChatCompletionContentPart } from "openai/resources/chat/completion
 export const vendorRoot = path.join(/*turbopackIgnore: true*/ process.cwd(), "vendor", "rea-web");
 export const scriptDir = "skills/reverse-engineer-website/scripts";
 
-export function cloneTarget(prompt: string) {
-  const text = prompt.trim();
-  const domain = text.match(/^(?:(?:clone|recreate|replicate|rebuild|duplicate)\s+(?:(?:this|the)\s+)?(?:(?:website|site|page)\s*:?\s*)?)?((?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?)$/i);
-  if (domain && !/\.(?:js|jsx|ts|tsx|md|json|css|html|py|sql|png|jpg|svg)$/i.test(domain[1])) {
-    return "https://" + domain[1];
+/** Turns a URL or bare domain chosen by the model into an absolute HTTP(S) URL. Network checks happen in prepareClone. */
+export function normalizeCloneUrl(raw: string) {
+  const text = raw.trim().replace(/[.,;!?)\]]+$/, "");
+  if (!text || /^git@/i.test(text)) throw new Error("Pass a public website URL or domain, not a Git remote.");
+  const scheme = text.match(/^([a-z][a-z0-9+.-]*):/i)?.[1];
+  if (scheme && !/^https?$/i.test(scheme) && (text.includes("://") || !scheme.includes("."))) {
+    throw new Error("Only public http and https websites can be cloned.");
   }
-  const urls = text.match(/https?:\/\/[^\s<>"']+/gi);
-  if (!urls || (!/^(?:https?:\/\/\S+)$/i.test(text) &&
-    !/\b(?:clone|replicate|recreate|rebuild|duplicate|reverse[- ]engineer|copy (?:this|the|website|site|https?)|make (?:it |a (?:website|site) )?(?:look )?(?:like|the same as))\b/i.test(text))) return null;
-  if (/\b(?:don't|do not|never|not to)\s+(?:clone|copy|duplicate|recreate|replicate)\b|\bgit clone\b/i.test(text)) return null;
-  return urls[0].replace(/[.,;!?)\]]+$/, "");
+  let url: URL;
+  try {
+    url = new URL(/^https?:\/\//i.test(text) ? text : "https://" + text);
+  } catch {
+    throw new Error("Pass a valid public website URL such as https://example.com.");
+  }
+  if (!/^https?:$/.test(url.protocol)) throw new Error("Only public http and https websites can be cloned.");
+  if (!/^(?:[a-z0-9-]+\.)+[a-z0-9-]{2,}$/i.test(url.hostname) || /\.(?:js|jsx|ts|tsx|md|json|css|html|py|sql|png|jpg|svg)$/i.test(url.hostname)) {
+    throw new Error("Pass a public website URL with a domain name, such as https://example.com.");
+  }
+  return url.href;
 }
 
 export async function captureReference(url: string) {

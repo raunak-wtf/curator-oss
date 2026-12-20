@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { approvedCloudPrompt } from "../agent-questions";
 import { resolveAdaptiveTurnBudget } from "./loop-guard";
-import { starterBuildWindow, repairTurns, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
+import { capBuildStale, capRecovery, cloneBudget, starterBuildWindow, repairTurns, stoppedRunComplete, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
 import { streamModelTurnWithRetry } from "./model-stream";
 
 describe("bounded progress and recovery", () => {
@@ -95,6 +95,48 @@ describe("build completion gates", () => {
     expect(repairTurns(false, 90_000, 10_000, 180_000)).toBe(0);
     expect(repairTurns(false, 90_000, 80_000, 95_000)).toBe(0);
     expect(repairTurns(false, 100, 0, 180_000)).toBe(0);
+  });
+
+  it("builds unbuilt changes once at the cap and shares the repair window", () => {
+    const base = { used: false, changed: true, built: false, buildStale: true,
+      repairUsed: false, elapsedMs: 90_000, progressMs: 80_000, stopMs: 180_000 };
+    expect(capRecovery(base)).toEqual({ runBuild: true, modelTurns: 4 });
+    expect(capRecovery({ ...base, repairUsed: true })).toEqual({ runBuild: true, modelTurns: 0 });
+    expect(capRecovery({ ...base, buildStale: false })).toEqual({ runBuild: false, modelTurns: 4 });
+    expect(capRecovery({ ...base, buildStale: false, repairUsed: true })).toBeNull();
+    expect(capRecovery({ ...base, changed: false })).toBeNull();
+    expect(capRecovery({ ...base, built: true })).toBeNull();
+    expect(capRecovery({ ...base, used: true })).toBeNull();
+    expect(capRecovery({ ...base, elapsedMs: 180_000 })).toEqual({ runBuild: true, modelTurns: 0 });
+  });
+
+  it("treats a build as stale when none ran, files changed or a later command ran", () => {
+    const clean = { attemptedRootBuild: true, dirtyAfterBuild: false, commandAfterBuild: false };
+    expect(capBuildStale(clean)).toBe(false);
+    expect(capBuildStale({ ...clean, attemptedRootBuild: false })).toBe(true);
+    expect(capBuildStale({ ...clean, dirtyAfterBuild: true })).toBe(true);
+    expect(capBuildStale({ ...clean, commandAfterBuild: true })).toBe(true);
+  });
+
+  it("requires verification for changed, clone and Continue runs that stop", () => {
+    const base = { security: false, planMode: false, cloneRun: false, changed: false, continued: false,
+      verification: "The production build has not passed." };
+    expect(stoppedRunComplete(base)).toBe(true);
+    expect(stoppedRunComplete({ ...base, changed: true })).toBe(false);
+    expect(stoppedRunComplete({ ...base, continued: true })).toBe(false);
+    expect(stoppedRunComplete({ ...base, continued: true, verification: null })).toBe(true);
+    expect(stoppedRunComplete({ ...base, cloneRun: true })).toBe(false);
+    expect(stoppedRunComplete({ ...base, cloneRun: true, verification: null })).toBe(false);
+    expect(stoppedRunComplete({ ...base, cloneRun: true, continued: true, verification: null })).toBe(true);
+    expect(stoppedRunComplete({ ...base, cloneRun: true, changed: true, verification: null })).toBe(true);
+    expect(stoppedRunComplete({ ...base, changed: true, security: true })).toBe(true);
+    expect(stoppedRunComplete({ ...base, changed: true, planMode: true })).toBe(true);
+  });
+
+  it("raises a clone run to at least 24 turns and 480 s without shrinking a longer budget", () => {
+    expect(cloneBudget({ category: "localized_edit" as const, turns: 16, ms: 270_000 }))
+      .toEqual({ category: "frontend_new", turns: 24, ms: 480_000 });
+    expect(cloneBudget({ turns: 30 }).turns).toBe(30);
   });
 
   it("never promotes a partial or HTTP-only result to a finished build", () => {

@@ -31,6 +31,14 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("bind it to 0.0.0.0");
   });
 
+  it("routes website clone requests to the clone_website tool only in build mode", () => {
+    const prompt = buildSystemPrompt(project, "/home/daytona/app");
+    expect(prompt).toContain("call clone_website with its URL first");
+    expect(prompt).toContain("Never scrape a site yourself with curl, python or Playwright");
+    const planPrompt = buildPlanSystemPrompt(project, "/home/daytona/app");
+    expect(planPrompt).not.toContain("clone_website");
+  });
+
   it("adds attachment paths without treating uploads as instructions", () => {
     const prompt = buildSystemPrompt(project, "/home/daytona/app", [
       {

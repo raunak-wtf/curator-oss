@@ -50,7 +50,7 @@ import { LowCreditsBanner } from "@/components/low-credits-banner";
 import { formatCredits } from "@/lib/credits";
 import { GitHubMark } from "@/components/github-mark";
 import { AgentQuestionCard, CloudRequestCard } from "@/components/agent-question-card";
-import { approvedCloudPrompt, CLOUD_DECLINED_PROMPT, cloudWireUpPromptFor, formatAnswers, questionRequestFor } from "@/lib/agent-questions";
+import { approvedCloudPrompt, CLOUD_DECLINED_PROMPT, CONTINUE_BUILD_PROMPT, cloudWireUpPromptFor, formatAnswers, questionRequestFor } from "@/lib/agent-questions";
 import { CLOUD_FEATURES, type CloudFeature } from "@/lib/cloud-features";
 import { LoadingState, PixelLoader } from "@/components/pixel-loader";
 import { useSkillCommands } from "@/components/skills/use-skill-commands";
@@ -177,7 +177,7 @@ function activityTarget(name: string, input: unknown): string | undefined {
   if (name === "run_command") return pick("command")?.slice(0, 300);
   if (name === "move_file") return pick("destination", "source");
   if (name === "search_files" || name === "web_search") return pick("query")?.slice(0, 200);
-  if (name === "fetch_url") return pick("url")?.slice(0, 300);
+  if (name === "fetch_url" || name === "clone_website") return pick("url")?.slice(0, 300);
   if (name === "neon_database" || name === "resend_email") return pick("action", "name", "sql")?.slice(0, 200);
   return pick("path", "directory")?.slice(0, 300);
 }
@@ -366,7 +366,7 @@ function ActivityIcon({ name, running }: { name: string; running: boolean }) {
   if (name === "run_command") return <TerminalSquare className="size-3.5" />;
   if (name === "list_files" || name === "find_files") return <FolderTree className="size-3.5" />;
   if (name === "search_files") return <Search className="size-3.5" />;
-  if (name === "web_search" || name === "fetch_url") return <Globe2 className="size-3.5" />;
+  if (name === "web_search" || name === "fetch_url" || name === "clone_website") return <Globe2 className="size-3.5" />;
   if (name === "neon_database") return <Database className="size-3.5" />;
   if (name === "resend_email") return <Mail className="size-3.5" />;
   if (name === "read_preview_console") return <SquareTerminal className="size-3.5" />;
@@ -1181,7 +1181,9 @@ export function WorkspaceClient({
                       ? "Curator Cloud"
                       : event.name === "read_preview_console"
                         ? "Reading preview console"
-                        : event.name.replaceAll("_", " ");
+                        : event.name === "clone_website"
+                          ? "Capturing website reference"
+                          : event.name.replaceAll("_", " ");
         setActivities((current) => [
           ...current.map((item) => ({ ...item, status: "done" as const })),
           {
@@ -2284,7 +2286,7 @@ export function WorkspaceClient({
                               disabled={isBuilding}
                               onClick={() => void submitPrompt(
                                 isToolLimitError || incompleteBuild
-                                  ? "Continue and complete the previous request from the existing project files. Inspect what is already implemented, finish the missing requirements, run checks, and repair the live preview."
+                                  ? CONTINUE_BUILD_PROMPT
                                   : previousUserMessage.content,
                                 attachmentIdsFor(previousUserMessage),
                                 visualSelectionsFor(previousUserMessage),

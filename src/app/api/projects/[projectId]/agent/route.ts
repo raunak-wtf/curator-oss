@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { requireViewer } from "@/lib/auth0";
 import { runAgent } from "@/lib/ai/runner";
+import { continuationFromError } from "@/lib/ai/continuation";
+import { describeAgentError, publicAgentError } from "@/lib/ai/agent-errors";
 import { errorResponse, notFound } from "@/lib/http";
 import { SKILLS_PER_PROMPT, skillReferences } from "@/lib/skills";
 import {
@@ -90,7 +92,7 @@ function durableAgentStream(request: Request, runId: string) {
             await new Promise((resolve) => setTimeout(resolve, 750));
           }
         } catch (error) {
-          enqueue({ type: "error", message: agentErrorMessage(error), runId });
+          enqueue({ type: "error", message: publicAgentError(error), runId });
           close();
         }
       };
@@ -112,27 +114,6 @@ function durableAgentStream(request: Request, runId: string) {
       "X-Cognix-Agent-Run-Id": runId,
     },
   });
-}
-
-function agentErrorMessage(error: unknown) {
-  const status = typeof error === "object" && error && "status" in error ? Number(error.status) : undefined;
-  if (status === 401) return "The AI model provider rejected the configured API key. Check the server model configuration and try again.";
-  if (status === 403) return "The model provider blocked the request. Check the endpoint access policy and try again.";
-  if (status === 429) return "The model provider rate limit was reached after automatic retries. Wait a moment, then click Retry or Continue.";
-  const message = error instanceof Error ? error.message : "";
-  if (
-    error instanceof Error &&
-    (error.name === "ModelStreamTimeoutError" || /stream stalled|did not start responding|exceeded .* turn limit|502|503|504|524/i.test(message))
-  ) {
-    return "The AI model connection timed out after multiple automatic retries. Your completed file changes are saved — click Retry or send \"Continue\" to pick up right where it paused.";
-  }
-  if (/development server did not start|dependency installation failed|trying to use TypeScript/i.test(message)) {
-    return "The generated preview could not start, but your files were saved. Ask Cognix to repair the preview and it will inspect the existing app and continue.";
-  }
-  if (/controller is already closed/i.test(message)) {
-    return "The browser disconnected while Cognix was responding. Your saved files are intact; send the next instruction to continue.";
-  }
-  return message || "The build paused unexpectedly. Try again.";
 }
 
 export async function POST(request: Request, context: Context) {
@@ -264,7 +245,7 @@ export async function POST(request: Request, context: Context) {
           await updateAgentRun(runId, {
             status: "failed",
             completedAt: new Date().toISOString(),
-            error: agentErrorMessage(startError),
+            error: publicAgentError(startError),
           }).catch(() => undefined);
         }
         await refundReservedCredits(viewer.id, reservedHundredths).catch(() => undefined);
@@ -304,10 +285,12 @@ export async function POST(request: Request, context: Context) {
           emit,
         })
           .catch(async (error) => {
-            const message = agentErrorMessage(error);
+            console.error("agent.run_failed", { projectId: project.id, ...describeAgentError(error) });
+            const message = publicAgentError(error);
+            const continuation = continuationFromError(error);
             await Promise.allSettled([
               updateProject(project.id, viewer.id, { status: project.publishedAt ? "published" : "error" }),
-              createMessage(project.id, "assistant", message, { error: true }),
+              createMessage(project.id, "assistant", message, { error: true, ...(continuation ? { continuation } : {}) }),
             ]);
             emit({ type: "error", message });
           })

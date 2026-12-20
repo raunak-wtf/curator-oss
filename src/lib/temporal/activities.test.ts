@@ -2,7 +2,7 @@ import { sealTurn, openTurn, type TurnCheckpoint } from "./run-checkpoint";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAgentRunActivity } from "./activities";
 import { runAgent } from "@/lib/ai/runner";
-import { readAgentCheckpoint, getAgentRun, getLatestAgentRunEvent, updateAgentRun, appendAgentRunEvent } from "@/lib/store";
+import { readAgentCheckpoint, getAgentRun, getLatestAgentRunEvent, updateAgentRun, appendAgentRunEvent, createMessage } from "@/lib/store";
 import type { AgentRun, AgentRunEvent } from "@/lib/types";
 
 vi.mock("@temporalio/activity", () => ({ heartbeat: vi.fn(), Context: { current: () => ({ log: { info: vi.fn() } }) } }));
@@ -77,5 +77,31 @@ describe("interrupted worker", () => {
     vi.mocked(updateAgentRun).mockResolvedValueOnce(null);
     await expect(executeAgentRunActivity({ runId: "run" })).rejects.toThrow(/ownership/);
     expect(runAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe("failed run message", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    const run = { id: "run", projectId: "p", status: "queued", attempt: 0, userMessageId: "message",
+      input: { attachmentIds: [], skillNames: [] } } as unknown as AgentRun;
+    vi.mocked(getAgentRun).mockResolvedValueOnce(run).mockResolvedValue({ ...run, attempt: 1 });
+    vi.mocked(updateAgentRun).mockResolvedValue({ ...run, attempt: 1 });
+  });
+
+  it("stores the validated continuation record from the thrown error", async () => {
+    const continuation = { version: 1, originalPrompt: "Clone cognixai.in", category: "frontend_new",
+      maxAgentTurns: 99, buildBudgetMs: 480_000, cloneTarget: "https://cognixai.in/", notes: "fetched the page" };
+    vi.mocked(runAgent).mockRejectedValue(Object.assign(new Error("stream stalled"), { continuation }));
+    await expect(executeAgentRunActivity({ runId: "run" })).rejects.toMatchObject({ nonRetryable: true });
+    expect(createMessage).toHaveBeenCalledWith("p", "assistant", expect.any(String), {
+      error: true, agentRunId: "run", continuation: { ...continuation, maxAgentTurns: 40 },
+    });
+  });
+
+  it("stores no record when the error carries an invalid one", async () => {
+    vi.mocked(runAgent).mockRejectedValue(Object.assign(new Error("boom"), { continuation: { version: 1 } }));
+    await expect(executeAgentRunActivity({ runId: "run" })).rejects.toMatchObject({ nonRetryable: true });
+    expect(createMessage).toHaveBeenCalledWith("p", "assistant", expect.any(String), { error: true, agentRunId: "run" });
   });
 });

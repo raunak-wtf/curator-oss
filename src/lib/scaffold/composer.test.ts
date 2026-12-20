@@ -35,6 +35,7 @@ describe("golden scaffold composer and performance feature flags", () => {
     expect(getPerformanceArchitectureMetadata(enabledEnv)).toEqual({
       scaffoldVersion: "2.0.0",
       buildTimeBudgetMs: 270_000,
+      modelTokensPerMinuteLimit: 170_000,
       flags: {
         scaffoldBootstrap: true,
         boundedAgent: true,

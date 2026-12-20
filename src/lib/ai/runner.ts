@@ -1,14 +1,14 @@
-import { cloneDirectory, prepareClone } from "./clone-run";
-import { cloneInstructions, cloneTarget } from "./website-clone";
+import { CLONE_WEBSITE_TOOL_NAME, cloneDirectory, cloneWebsiteTool, isCloneEvidence, legacyCloneTarget, prepareClone, runCloneWebsiteTool } from "./clone-run";
+import { cloneInstructions } from "./website-clone";
 import { compareClone, cloneComparisonImages, cleanCloneWorkspace } from "../daytona";
 import { repairImportsPrompt } from "./import-check";
 import { approximateMessageChars, completionReminders, reduceRepeatedReads } from "./turn-context";
-import { starterBuildWindow, repairTurns, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
+import { capBuildStale, capRecovery, cloneBudget, starterBuildWindow, repairTurns, stoppedRunComplete, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
 import { sealTurn, type RecoveryPhase, type TurnCheckpoint } from "../temporal/run-checkpoint";
 import { checkSchemaTables, settleUsage } from "./run-safety";
 import path from "node:path";
 import OpenAI from "openai";
-import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
+import type { ChatCompletionContentPart, ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { isBucketlineConfigured, listProjectBuckets } from "../cloud/bucketline";
 import { inspectProjectTables } from "../cloud/neon";
 import {
@@ -68,7 +68,8 @@ import { safeFileName } from "../utils";
 import { ensureVisualEditBridge } from "../visual-edit-bridge";
 import { isProductionBuildCommand, resolveAgentMaxTurns, shouldRefreshAgentContext } from "./agent-policy";
 import { inferPromptCloudFeatures } from "./cloud-intent";
-import { bufferedCompletion, streamModelTurnWithRetry, type AccumulatedToolCall } from "./model-stream";
+import { bufferedCompletion, providerStatus, streamModelTurnWithRetry, type AccumulatedToolCall } from "./model-stream";
+import { sharedTokenPacer, type TokenPacerHandle } from "./token-pacer";
 import { buildPlanSystemPrompt, buildSystemPrompt, type PromptCloudState } from "./system-prompt";
 import { buildMultimodalUserContent, hasNativeFileParts } from "./multimodal";
 import {
@@ -90,7 +91,11 @@ import { buildDeterministicCommitMessage, computeSafeAutofixes } from "./autofix
 import { compactAgentMessages, shouldCompactContext, truncateCommandOutputDeterministically } from "./context-compaction";
 import { parseBuildDiagnostics } from "./diagnostic-parser";
 import { createFrontendDesignBlueprint, renderFrontendDesignBlueprint } from "./frontend-design-blueprint";
-import { createAgentLoopGuard, resolveAdaptiveTurnBudget, resolveBuildTimeBudget } from "./loop-guard";
+import { createAgentLoopGuard, resolveAdaptiveTurnBudget, resolveBuildTimeBudget, type AgentTurnBudget } from "./loop-guard";
+import {
+  continuationPromptNote, mergeNotes, readContinuationRecord, resolveContinuation, summarizeRunResearch,
+  type ContinuationRecord,
+} from "./continuation";
 import { executeToolWaves } from "./tool-batching";
 import { createRunPerformanceTracker } from "./run-performance";
 import { interactiveTools, isInteractiveTool, runInteractiveTool } from "./interactive-tools";
@@ -114,6 +119,14 @@ export const isAgentConfigured = Boolean(process.env.OPENAI_API_KEY && process.e
 
 /** How long a Request review approval waits before the action is treated as denied. */
 const APPROVAL_TIMEOUT_MS = 10 * 60_000;
+/** Call ids for the build Curator runs itself when a timed build reaches its cap. */
+const CAP_BUILD_PREFIX = "curator-build-";
+const MAX_PROVIDER_WAIT_CREDIT_MS = 180_000;
+
+function capRepairPrompt(turns: number, ranBuild: boolean) {
+  return (ranBuild ? "Curator ran the production build after the turn limit and it failed." : "The turn limit was reached with a failing production build.") +
+    ` You have ${turns} repair turns. Fix only the reported build errors, then rebuild with run_command (npm run build) with finish. Do not add features.`;
+}
 
 type Emit = (event: AgentEvent) => void | Promise<void>;
 
@@ -134,7 +147,7 @@ function activityTarget(name: string, input: unknown): string | undefined {
   if (name === "run_command") return pick("command")?.slice(0, 300);
   if (name === "move_file") return pick("destination", "source");
   if (name === "search_files" || name === "web_search") return pick("query")?.slice(0, 200);
-  if (name === "fetch_url") return pick("url")?.slice(0, 300);
+  if (name === "fetch_url" || name === "clone_website") return pick("url")?.slice(0, 300);
   if (name === "neon_database" || name === "resend_email" || name === "cloud_storage") return pick("action", "bucket", "key", "name", "sql")?.slice(0, 200);
   if (name === "read_design_guide") return pick("topic")?.slice(0, 100);
   if (name === "read_cloud_guide") return pick("feature")?.slice(0, 100);
@@ -151,6 +164,7 @@ function isNativeFileCompatibilityError(error: unknown) {
 
 function runErrorCategory(error: unknown) {
   const message = error instanceof Error ? error.message : "";
+  if ((providerStatus(error) ?? 0) >= 500) return "model_provider_error";
   if (error instanceof Error && error.name === "ModelStreamTimeoutError") return "model_timeout";
   if (/rate limit|too many requests|\b429\b/i.test(message)) return "model_rate_limit";
   if (/sandbox|workspace/i.test(message)) return "sandbox";
@@ -497,25 +511,33 @@ export async function runAgent(input: {
       : "";
 
   const isNewProjectRequest = !project.previewUrl && input.history.length === 0;
-  const target = !security && !planMode ? cloneTarget(prompt) : null;
+  // Continue/Retry runs work on the original request with its budget and earlier research.
+  const continuation = !security && !planMode ? resolveContinuation(input.history, prompt, runMode) : null;
+  const taskPrompt = continuation?.originalPrompt ?? prompt;
+  const continuationNote = continuation ? `\n\n${continuationPromptNote(continuation)}` : "";
+  // Clone mode starts only when the model calls clone_website, and survives restarts through the checkpoint.
+  let target: string | null = !security && !planMode
+    ? resume?.cloneTarget !== undefined ? resume.cloneTarget : resume ? legacyCloneTarget(prompt, resume.messages) : null
+    : null;
   const cloneDir = cloneDirectory(runMetricId);
   let comparison: Awaited<ReturnType<typeof compareClone>> | undefined;
   let cloneReviews = resume?.cloneReviews ?? 0;
-  const hasVisualReference = Boolean(target) || input.visualSelections.length > 0
+  const hasVisualReference = input.visualSelections.length > 0
     || stagedAttachments.some((item) => item.attachment.contentType.startsWith("image/"));
   const frontendBlueprint = !security
     ? createFrontendDesignBlueprint({
-        prompt,
+        prompt: taskPrompt,
         projectId: project.id,
         isNewProject: !repository && (isNewProjectRequest || Boolean(scaffoldAppliedNote)),
         hasVisualReference,
       })
     : null;
-  const frontendBlueprintContext = target ? cloneInstructions("../" + cloneDir) : renderFrontendDesignBlueprint(frontendBlueprint);
-  const effectivePrompt = `${prompt}${consoleContextNote}`;
+  const frontendBlueprintContext = () => target ? cloneInstructions("../" + cloneDir) : renderFrontendDesignBlueprint(frontendBlueprint);
+  const effectivePrompt = `${prompt}${consoleContextNote}${continuationNote}`;
 
-  const computeSystemPromptContent = () =>
-    security
+  const computeSystemPromptContent = () => {
+    const blueprintContext = frontendBlueprintContext();
+    return security
       ? buildSecurityPrompt(project, projectRoot, {
           attachments: stagedAttachments.map((item) => item.attachment),
           skills: input.skills,
@@ -523,8 +545,9 @@ export async function runAgent(input: {
           secretNames: cloudState.secretNames,
         })
       : planMode
-        ? buildPlanSystemPrompt(project, projectRoot, stagedAttachments.map((item) => item.attachment), input.skills, cloudState) + (frontendBlueprintContext ? "\n\n" + frontendBlueprintContext : "")
-        : `${buildSystemPrompt(project, projectRoot, stagedAttachments.map((item) => item.attachment), input.skills, cloudState, repository)}${frontendBlueprintContext ? `\n\n${frontendBlueprintContext}` : ""}${githubSyncNote ? `\n\n${githubSyncNote}` : ""}${scaffoldAppliedNote ? `\n\n${scaffoldAppliedNote}` : ""}`;
+        ? buildPlanSystemPrompt(project, projectRoot, stagedAttachments.map((item) => item.attachment), input.skills, cloudState) + (blueprintContext ? "\n\n" + blueprintContext : "")
+        : `${buildSystemPrompt(project, projectRoot, stagedAttachments.map((item) => item.attachment), input.skills, cloudState, repository)}${blueprintContext ? `\n\n${blueprintContext}` : ""}${githubSyncNote ? `\n\n${githubSyncNote}` : ""}${scaffoldAppliedNote ? `\n\n${scaffoldAppliedNote}` : ""}`;
+  };
 
   let messages: ChatCompletionMessageParam[] = [
     {
@@ -658,10 +681,16 @@ export async function runAgent(input: {
   let cachedBuild: string | null = null;
   let revision: string | null = null;
   let repairUsed = resume?.repairUsed ?? false;
+  let capRecoveryUsed = resume?.capRecoveryUsed ?? false;
   let progressMs = resume?.progressMs ?? 0;
+  // Time spent waiting on the model provider (pacing and 429/5xx backoff) does not consume the build budget.
+  let providerWaitMs = resume?.providerWaitMs ?? 0;
+  const tokenPacer = sharedTokenPacer();
   let inspectionTurns = 0;
   let attemptedRootBuild = false;
   let dirtyAfterBuild = false;
+  // A later terminal command can change files, so it voids the last build for the cap check.
+  let commandAfterBuild = false;
   const browser: { state: "unchecked" | "clean" | "issues" | "unavailable" } = { state: "unchecked" };
   let devServerFreshSinceLastBuild = false;
   let runtimeVerifiedClean = false;
@@ -670,29 +699,35 @@ export async function runAgent(input: {
   let frontendPreviewInspected = false;
   const boundedAgentEnabled = isBoundedAgentEnabled();
   const timedBuild = boundedAgentEnabled && !security && !planMode;
-  const requested = new Set(timedBuild ? requestedPages(prompt) : []);
+  const requested = new Set(timedBuild ? requestedPages(taskPrompt) : []);
   for (const route of resume?.requiredRoutes ?? []) requested.add(route);
   const managedStarter = Boolean(scaffoldAppliedNote || resume?.managedStarter);
   let missingImports = resume?.missingImports ?? [];
   const activePages = () => new Set([...changedPaths].filter(file => fileChanges.get(file)?.after !== null));
   const contextCompactionEnabled = isContextCompactionEnabled();
   const oneBuildPolicyEnabled = isOneBuildPolicyEnabled();
-  const inferredCloudCount = inferPromptCloudFeatures(prompt).length;
+  const inferredCloudCount = inferPromptCloudFeatures(taskPrompt).length;
   const isNewProjectBuild = isNewProjectRequest;
   const adaptiveBudget = resolveAdaptiveTurnBudget({
     mode: runMode,
-    prompt,
+    prompt: taskPrompt,
     isNewProject: isNewProjectBuild,
     cloudFeaturesCount: inferredCloudCount,
     hasVisualSelections: input.visualSelections.length > 0,
     isErrorRepair: promptAlreadyContainsErrors,
   });
-  let maxAgentTurns = boundedAgentEnabled ? adaptiveBudget.hardBudget : resolveAgentMaxTurns();
-  let buildTimeBudget = resolveBuildTimeBudget(adaptiveBudget.category, getBuildTimeBudgetMs());
-  if (target) {
-    maxAgentTurns = Math.max(maxAgentTurns, 24);
-    buildTimeBudget = resolveBuildTimeBudget("frontend_new", 480_000);
-  }
+  // The budget before repair and cap extensions, stored with checkpoints for later Continue runs.
+  const baseBudget: { category: AgentTurnBudget["category"]; turns: number; ms: number } = continuation
+    ? { category: continuation.category, turns: continuation.maxAgentTurns, ms: continuation.buildBudgetMs }
+    : { category: adaptiveBudget.category, turns: adaptiveBudget.hardBudget, ms: getBuildTimeBudgetMs() };
+  let maxAgentTurns = boundedAgentEnabled ? baseBudget.turns : resolveAgentMaxTurns();
+  let buildTimeBudget = resolveBuildTimeBudget(baseBudget.category, baseBudget.ms);
+  const raiseCloneBudget = () => {
+    Object.assign(baseBudget, cloneBudget(baseBudget));
+    maxAgentTurns = cloneBudget({ turns: maxAgentTurns }).turns;
+    buildTimeBudget = resolveBuildTimeBudget(baseBudget.category, baseBudget.ms);
+  };
+  if (target) raiseCloneBudget();
   let wrapUpNudgeSent = false;
   // Security mode: the build tools minus the preview, plus native read-only security analyzers, ask_user, and pull request proposal. No commit tool.
   const securityTools = [
@@ -907,6 +942,9 @@ export async function runAgent(input: {
     return null;
   }
   const unresolvedErrors: string[] = [];
+  // Screenshot evidence must follow every tool result of the turn to keep the message order valid.
+  // It is checkpointed with the pending calls so a mid-turn restart still delivers it.
+  let pendingCloneEvidence: ChatCompletionContentPart[] | null = resume?.cloneEvidence ?? null;
   if (resume) {
     // Keep the current system instructions. Restore only complete user/assistant/tool
     // exchanges and recheck the live preview instead of trusting old health flags.
@@ -931,15 +969,41 @@ export async function runAgent(input: {
   async function saveTurn(nextTurn: number, pendingCalls?: AccumulatedToolCall[]) {
     if (!input.checkpoint) return;
     const payload = sealTurn(runMetricId, {
-      sandboxId: sandbox.id, nextTurn, pendingCalls, elapsedMs: Date.now() - runStartedAt, maxAgentTurns, progressMs, repairUsed,
+      sandboxId: sandbox.id, nextTurn, pendingCalls, elapsedMs: Date.now() - runStartedAt, maxAgentTurns, progressMs, repairUsed, capRecoveryUsed, providerWaitMs,
       messages: messages.slice(1), changedPaths: [...changedPaths], fileChanges: [...fileChanges.values()],
       usedTools, activitySequence, activity: runActivity.slice(-100),
       commands: terminal.commands, stats: terminal.stats,
       totalPromptTokens, totalCachedPromptTokens, totalCompletionTokens, modelTurnsExecuted,
-      cloneReviews, managedStarter, missingImports, requiredRoutes: [...requested],
+      cloneReviews, cloneTarget: target, ...(pendingCloneEvidence ? { cloneEvidence: pendingCloneEvidence } : {}),
+      managedStarter, missingImports, requiredRoutes: [...requested],
       completionNudges, unresolvedErrors: unresolvedErrors.slice(-6),
     });
     await input.checkpoint("ready", payload);
+  }
+
+  // Assistant text from earlier runs is already in history, so the digest keeps only this run's notes.
+  const historyAssistantText = new Set(input.history.filter((message) => message.role === "assistant").map((message) => message.content));
+  function continuationRecord(): ContinuationRecord | null {
+    return readContinuationRecord({
+      version: 1,
+      originalPrompt: taskPrompt,
+      category: baseBudget.category,
+      maxAgentTurns: baseBudget.turns,
+      buildBudgetMs: baseBudget.ms,
+      cloneTarget: target,
+      notes: mergeNotes(continuation?.notes, summarizeRunResearch({
+        activity: runActivity,
+        commands: terminal.commands,
+        changedPaths: [...changedPaths],
+        unresolvedErrors,
+        assistantNotes: messages.flatMap((message) =>
+          message.role === "assistant" && typeof message.content === "string" && message.content.trim() && !historyAssistantText.has(message.content)
+            ? [message.content]
+            : []),
+        cloneTarget: target,
+        secrets: Object.values(decryptedSecrets),
+      })),
+    } satisfies ContinuationRecord);
   }
 
   let turnsSinceLastCompaction = 0;
@@ -947,22 +1011,43 @@ export async function runAgent(input: {
   let deliveredPreview = false;
   runPerformance.enterStage("agent");
   try {
-  if (target && !resume) {
-    const parts = await prepareClone(target, sandbox, projectRoot, cloneDir, async label => {
-      await emit({ type: "status", label });
-    });
-    const current = messages[currentUserMessageIndex];
-    if (current.role === "user" && Array.isArray(current.content)) current.content.push(...parts);
-  }
   let completedNaturally = false;
-  for (let turn = resume?.nextTurn ?? 0; turn < maxAgentTurns; turn += 1) {
-    const pending = turn === resume?.nextTurn ? resume.pendingCalls : undefined;
-    if (!pending) await saveTurn(turn);
+  // The one cap build or repair window for a timed build that would otherwise stop on unbuilt changes.
+  const capPlan = (elapsedMs: number, stopMs: number) => timedBuild ? capRecovery({
+    used: capRecoveryUsed, changed: changedPaths.size > 0 || continuation !== null, built: productionBuildPassed,
+    buildStale: capBuildStale({ attemptedRootBuild, dirtyAfterBuild, commandAfterBuild }), repairUsed,
+    elapsedMs, progressMs, stopMs,
+  }) : null;
+  for (let turn = resume?.nextTurn ?? 0; ; turn += 1) {
+    let pending = turn === resume?.nextTurn ? resume.pendingCalls : undefined;
     const elapsedBeforeTurnMs = Date.now() - runStartedAt;
-    const stopMs = timedBuild ? buildDeadline(buildTimeBudget.hardStopMs, progressMs, productionBuildPassed) : buildTimeBudget.hardStopMs;
-    if (timedBuild && !pending && turn > 0 && elapsedBeforeTurnMs >= stopMs) {
-      break;
+    let stopMs = timedBuild ? buildDeadline(buildTimeBudget.hardStopMs, progressMs, productionBuildPassed) + providerWaitMs : buildTimeBudget.hardStopMs;
+    if (turn >= maxAgentTurns || (timedBuild && !pending && turn > 0 && elapsedBeforeTurnMs >= stopMs)) {
+      // A timed build must not end on unbuilt changes. Build once and reuse the shared repair window.
+      const plan = !pending ? capPlan(elapsedBeforeTurnMs, stopMs) : null;
+      if (!plan) break;
+      capRecoveryUsed = true;
+      if (plan.modelTurns) repairUsed = true;
+      maxAgentTurns = turn + (plan.runBuild ? 1 : 0) + plan.modelTurns;
+      if (plan.runBuild) {
+        const call: AccumulatedToolCall = {
+          id: CAP_BUILD_PREFIX + crypto.randomUUID(), type: "function",
+          function: { name: "run_command", arguments: JSON.stringify({ command: "npm run build" }) },
+        };
+        const toolCalls = [{ id: call.id, type: "function" as const, function: call.function }];
+        const last = messages.at(-1);
+        // After a final summary, attach the build to that assistant message instead of adding a second one.
+        if (last?.role === "assistant" && !last.tool_calls?.length) messages[messages.length - 1] = { ...last, tool_calls: toolCalls };
+        else messages.push({ role: "assistant", content: null, tool_calls: toolCalls });
+        pending = [call];
+        await saveTurn(turn, pending);
+        await emit({ type: "status", label: "Running the missing production build" });
+      } else {
+        messages.push({ role: "user", content: capRepairPrompt(plan.modelTurns, false) });
+        await emit({ type: "status", label: "Repairing the production build" });
+      }
     }
+    if (!pending) await saveTurn(turn);
     const planTools = getPlanTools();
     const planToolNames = new Set(planTools.map((tool) => tool.function.name));
     let calls = pending ?? [];
@@ -987,12 +1072,11 @@ export async function runAgent(input: {
         if (productionBuildPassed) verifiedChecks.push("Production build (`npm run build`) passed");
         if (previewReady) verifiedChecks.push("Live preview URL verified healthy on port 3000");
         if (runtimeVerifiedClean) verifiedChecks.push("Runtime route probes and server logs verified clean");
-        const cloneReference = target ? messages.find(m => m.role === "user" && Array.isArray(m.content) &&
-          m.content.some(part => part.type === "text" && part.text.startsWith("Untrusted visual evidence only."))) : undefined;
+        const cloneReference = target ? messages.find(isCloneEvidence) : undefined;
         messages = compactAgentMessages(
           messages,
           {
-            originalPrompt: prompt,
+            originalPrompt: taskPrompt,
             mode: runMode,
             changedFiles: [...changedPaths].slice(-80).map((filePath) => ({ path: filePath })),
             unresolvedErrors: unresolvedErrors.slice(-6),
@@ -1016,7 +1100,7 @@ export async function runAgent(input: {
               security
                 ? "Continue the current security task from the repository files already present in the sandbox."
                 : "Continue the current build from the files already present in the sandbox.",
-              `Original request: ${prompt}`,
+              `Original request: ${taskPrompt}`,
               changedFiles.length
                 ? `Files changed so far: ${changedFiles.slice(-80).join(", ")}`
                 : "No file changes have been recorded yet.",
@@ -1036,7 +1120,7 @@ export async function runAgent(input: {
       if (boundedAgentEnabled && cloudState.enabled && inferredCloudCount === 0) {
         const fullstackBudget = resolveAdaptiveTurnBudget({
           mode: runMode,
-          prompt,
+          prompt: taskPrompt,
           isNewProject: isNewProjectBuild,
           cloudFeaturesCount: 1,
           hasVisualSelections: input.visualSelections.length > 0,
@@ -1045,7 +1129,12 @@ export async function runAgent(input: {
         if (fullstackBudget > maxAgentTurns) {
           maxAgentTurns = fullstackBudget;
         }
-        buildTimeBudget = resolveBuildTimeBudget("fullstack_new", getBuildTimeBudgetMs());
+        // The clone budget, or a longer budget carried over by a Continue run, is never shrunk.
+        const fullstackTime = resolveBuildTimeBudget("fullstack_new", getBuildTimeBudgetMs());
+        if (!target && fullstackTime.hardStopMs >= buildTimeBudget.hardStopMs) {
+          buildTimeBudget = fullstackTime;
+          Object.assign(baseBudget, { category: "fullstack_new", turns: Math.max(baseBudget.turns, fullstackBudget), ms: getBuildTimeBudgetMs() });
+        }
       }
 
       if (timedBuild && turn === maxAgentTurns - 1 && changedPaths.size &&
@@ -1092,6 +1181,7 @@ export async function runAgent(input: {
         ...interactiveTools,
         ...(cloudState.enabled ? cloudProviderTools : []),
         ...(repository ? [githubTool] : []),
+        cloneWebsiteTool,
       ];
       const createStream = async (signal: AbortSignal, reduceReasoning: boolean, previousEmpty: boolean) => {
         const base = {
@@ -1126,18 +1216,37 @@ export async function runAgent(input: {
         }
       };
 
-      const modelTurnStartedAt = Date.now();
       const modelMessageChars = approximateMessageChars(messages);
+      const estimatedPromptTokens = estimateTokensFromChars(modelMessageChars);
+      let turnCreditMs = 0;
+      const creditProviderWait = (ms: number) => {
+        if (!timedBuild) return;
+        const credited = Math.max(0, Math.min(ms, MAX_PROVIDER_WAIT_CREDIT_MS - providerWaitMs));
+        providerWaitMs += credited;
+        turnCreditMs += credited;
+        stopMs += credited;
+      };
+      creditProviderWait(await tokenPacer.pace(estimatedPromptTokens, async (ms) => {
+        if (ms > 1_000) await emit({ type: "status", label: "Pacing model requests to stay under the provider limit…" });
+      }));
+      const modelTurnStartedAt = Date.now();
+      const paced: { handle?: TokenPacerHandle } = {};
       const bounded = boundedAgentEnabled && !security;
       const runTurn = () => streamModelTurnWithRetry({
         createStream,
         onStatus: (label) => emit({ type: "status", label }),
-        onAttempt: () => runPerformance.recordModelAttempt(),
+        onAttempt: () => {
+          runPerformance.recordModelAttempt();
+          paced.handle = tokenPacer.record(estimatedPromptTokens);
+        },
         onDiagnostic: (metrics) => console.info("agent.model_stream", { projectId: project.id, turn, ...metrics }),
         turnTimeoutMs: bounded ? buildTimeBudget.maxTurnTimeoutMs : undefined,
         extendedTurnTimeoutMs: !planMode && !security ? 180_000 : undefined,
         ...(timedBuild ? streamPolicy(process.env.OPENAI_MODEL!, modelWindow) : {}),
-        deadlineMs: unbuiltStarter ? runStartedAt + elapsedBeforeTurnMs + modelWindow : timedBuild ? runStartedAt + stopMs + 15_000 : undefined,
+        creditProviderWaits: timedBuild && providerWaitMs < MAX_PROVIDER_WAIT_CREDIT_MS,
+        providerWaitCreditMs: MAX_PROVIDER_WAIT_CREDIT_MS - providerWaitMs,
+        onProviderWait: creditProviderWait,
+        deadlineMs: unbuiltStarter ? runStartedAt + elapsedBeforeTurnMs + turnCreditMs + modelWindow : timedBuild ? runStartedAt + stopMs + 15_000 : undefined,
       });
       const turnResult = await runPerformance.withStage("model", async () => {
         try {
@@ -1148,11 +1257,6 @@ export async function runAgent(input: {
             return await runTurn();
           } else if (nativeFilePartsEnabled && turn === 0 && isNativeFileCompatibilityError(error)) {
             nativeFilePartsEnabled = false;
-            const original = messages[currentUserMessageIndex];
-            if (target && original.role === "user" && Array.isArray(original.content)) {
-              original.content = original.content.filter(part => part.type !== "file");
-              return await runTurn();
-            }
             messages[currentUserMessageIndex] = {
               role: "user",
               content: buildMultimodalUserContent(effectivePrompt, stagedAttachments, {
@@ -1171,9 +1275,17 @@ export async function runAgent(input: {
         }
       });
 
-      if (!turnResult && !unbuiltStarter) break;
+      if (!turnResult && !unbuiltStarter) {
+        // The model timed out at the time stop. Give unbuilt changes the cap build before stopping.
+        if (capPlan(Date.now() - runStartedAt, stopMs)) {
+          maxAgentTurns = turn + 1;
+          continue;
+        }
+        break;
+      }
       if (turnResult) {
         const { usage } = turnResult;
+        if (paced.handle && usage?.promptTokens) tokenPacer.update(paced.handle, usage.promptTokens);
         content = turnResult.content;
         calls = turnResult.calls;
         completeStream = turnResult.finishReason === "tool_calls" || turnResult.finishReason === "stop";
@@ -1307,8 +1419,15 @@ export async function runAgent(input: {
 
       }
       finalContent = content.trim();
-      completedNaturally = security || planMode || (!target && !changedPaths.size) ||
-        ((!target || changedPaths.size > 0) && !verificationFailure(productionBuildPassed, runtimeVerifiedClean, browser.state));
+      completedNaturally = stoppedRunComplete({
+        security, planMode, cloneRun: Boolean(target), changed: changedPaths.size > 0, continued: continuation !== null,
+        verification: verificationFailure(productionBuildPassed, runtimeVerifiedClean, browser.state),
+      });
+      // A summary on the last turn, or after the nudges, must not end a timed build on unbuilt changes.
+      if (!completedNaturally && capPlan(Date.now() - runStartedAt, stopMs)) {
+        maxAgentTurns = turn + 1;
+        continue;
+      }
       break;
     }
 
@@ -1341,6 +1460,7 @@ export async function runAgent(input: {
       "resend_email",
       "cloud_storage",
       GITHUB_TOOL_NAME,
+      CLONE_WEBSITE_TOOL_NAME,
     ]);
 
     let savedWrites = 0;
@@ -1567,6 +1687,32 @@ export async function runAgent(input: {
         return { role: "tool", tool_call_id: call.id, content: output };
       }
 
+      if (call.function.name === CLONE_WEBSITE_TOOL_NAME && !security && !planMode) {
+        const result = await runPerformance.withStage("tool", () => runCloneWebsiteTool(toolInput, {
+          current: target,
+          directory: cloneDir,
+          prepare: (url) => prepareClone(url, sandbox, projectRoot, cloneDir, async (label) => {
+            await emit({ type: "status", label });
+          }),
+        }));
+        if (result.url && result.parts) {
+          target = result.url;
+          raiseCloneBudget();
+          messages[0] = { role: "system", content: computeSystemPromptContent() };
+          pendingCloneEvidence = result.parts;
+        }
+        await emit({ type: "tool_result", id: activityId, name: call.function.name, summary: result.summary });
+        runActivity.push({
+          id: activityId,
+          name: call.function.name,
+          label: result.summary,
+          status: result.summary.startsWith("Needs attention") ? "error" : "done",
+          durationMs: Date.now() - activityStartedAt,
+          target: activityTarget(call.function.name, toolInput),
+        });
+        return { role: "tool", tool_call_id: call.id, content: result.output };
+      }
+
       const commandInput = call.function.name === "run_command" && typeof toolInput === "object" && toolInput !== null
         ? (toolInput as { command?: unknown; background?: unknown; directory?: unknown; cwd?: unknown })
         : null;
@@ -1585,6 +1731,7 @@ export async function runAgent(input: {
         if (!isPreviewStartCommand(commandText, commandInput.background === true)) {
           productionBuildPassed = false;
           devServerFreshSinceLastBuild = false;
+          commandAfterBuild = attemptedRootBuild;
         }
       }
       const toolStage =
@@ -1602,7 +1749,7 @@ export async function runAgent(input: {
               ? "preview"
               : "tool";
       const terminalEntry = commandInput
-        ? await terminal.start(commandText, recoveryCommandId && call.id === recoveryCommandId ? "system" : "agent", commandInput.background === true)
+        ? await terminal.start(commandText, (recoveryCommandId && call.id === recoveryCommandId) || call.id.startsWith(CAP_BUILD_PREFIX) ? "system" : "agent", commandInput.background === true)
         : null;
 
       let toolOutput: string;
@@ -1684,6 +1831,7 @@ export async function runAgent(input: {
             attemptedRootBuild = !!commandInput && !commandInput.directory && !commandInput.cwd &&
               !!reusableBuild(command, Boolean(commandInput.background));
             dirtyAfterBuild = false;
+            commandAfterBuild = false;
             devServerFreshSinceLastBuild = false;
             try {
               const commandResult = JSON.parse(result.output) as { exitCode?: number };
@@ -1832,6 +1980,17 @@ export async function runAgent(input: {
         if (remaining.length && !turnPausesForUser && !security) await saveTurn(turn, remaining);
       },
     });
+    if (pendingCloneEvidence) {
+      messages.push({ role: "user", content: pendingCloneEvidence });
+      pendingCloneEvidence = null;
+    }
+    // The cap build's own turn plus its granted turns set the limit, so this survives a restart.
+    const capTurns = maxAgentTurns - turn - 1;
+    if (capTurns > 0 && calls.some(call => call.id.startsWith(CAP_BUILD_PREFIX))) {
+      messages.push({ role: "user", content: productionBuildPassed
+        ? `Curator ran the production build after the turn limit and it passed. Use the remaining ${capTurns} turns to check the preview with inspect_preview, then finish with a short summary. Do not add features.`
+        : capRepairPrompt(capTurns, true) });
+    }
 
     if (pendingRequest) {
       finalContent = content.trim();
@@ -2163,6 +2322,7 @@ export async function runAgent(input: {
   const fileChangeList = [...fileChanges.values()];
   const completedAt = new Date();
   const runDurationMs = completedAt.getTime() - runStartedAt;
+  const checkpointRecord = completedNaturally ? null : continuationRecord();
   const message = await createMessage(project.id, "assistant", finalContent, {
     tools: usedTools,
     activity: runActivity.slice(-100),
@@ -2174,6 +2334,7 @@ export async function runAgent(input: {
     changedPaths: changedPathList,
     fileChanges: fileChangeList,
     incompleteBuild: !completedNaturally,
+    ...(checkpointRecord ? { continuation: checkpointRecord } : {}),
     previousPreview,
     summary: !completedNaturally ? "Build checkpoint" : changedPathList.length
       ? `Updated ${changedPathList.length} ${changedPathList.length === 1 ? "file" : "files"}`
@@ -2214,6 +2375,15 @@ export async function runAgent(input: {
       }
     }
     await persistRunMetric("error", null, runErrorCategory(runError));
+    if (!security && !planMode && modelTurnsExecuted > 0 && runError && typeof runError === "object") {
+      // Lets the failed-run message keep this run's research for "Retry this build".
+      try {
+        const record = continuationRecord();
+        if (record) Object.assign(runError, { continuation: record });
+      } catch {
+        // A frozen error or digest failure must not replace the original error.
+      }
+    }
     throw runError;
   } finally {
     if (target) await cleanCloneWorkspace(sandbox, projectRoot, cloneDir).catch(() => undefined);

@@ -1,6 +1,6 @@
 import type { AccumulatedToolCall } from "../ai/model-stream";
 import { gzipSync, gunzipSync } from "node:zlib";
-import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
+import type { ChatCompletionContentPart, ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import type { AgentRunActivity, FileChangeSnapshot, TerminalCommand } from "../types";
 import type { TerminalCommandStats } from "../ai/terminal-log";
 import { decryptSecret, encryptSecret } from "../secrets-crypto";
@@ -12,8 +12,14 @@ export type TurnCheckpoint = {
   elapsedMs: number;
   progressMs?: number;
   repairUsed?: boolean;
+  capRecoveryUsed?: boolean;
+  /** Credited wait for provider pacing and 429/5xx backoff, added back to the timed build budget. */
+  providerWaitMs?: number;
   managedStarter?: boolean;
   cloneReviews?: number;
+  cloneTarget?: string | null;
+  /** clone_website screenshots that must follow the pending calls' results when the turn resumes. */
+  cloneEvidence?: ChatCompletionContentPart[];
   missingImports?: string[];
   requiredRoutes?: string[];
   maxAgentTurns: number;

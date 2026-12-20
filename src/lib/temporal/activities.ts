@@ -3,6 +3,8 @@ import { isSecretsEncryptionConfigured } from "../secrets-crypto";
 import { Context, heartbeat } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/common";
 import { runAgent } from "@/lib/ai/runner";
+import { continuationFromError } from "@/lib/ai/continuation";
+import { describeAgentError, publicAgentError } from "@/lib/ai/agent-errors";
 import { deployPublishedApp } from "@/lib/daytona";
 import { verifyProjectDomains } from "@/lib/dns";
 import {
@@ -24,21 +26,6 @@ import {
 } from "@/lib/store";
 import type { AgentEvent, Attachment } from "@/lib/types";
 import type { AgentRunWorkflowInput, PublishProjectWorkflowInput } from "./workflows";
-
-function publicAgentError(error: unknown) {
-  const status = typeof error === "object" && error && "status" in error ? Number(error.status) : undefined;
-  if (status === 401) return "The AI model provider rejected the configured API key. Check the server model configuration and try again.";
-  if (status === 403) return "The model provider blocked the request. Check the endpoint access policy and try again.";
-  if (status === 429) return "The model provider rate limit was reached after automatic retries. Wait a moment, then retry.";
-  const message = error instanceof Error ? error.message : "";
-  if (/stream stalled|did not start responding|exceeded .* turn limit|502|503|504|524/i.test(message)) {
-    return "The AI model connection timed out after automatic retries. Saved file changes are intact; retry to continue.";
-  }
-  if (/development server did not start|dependency installation failed|trying to use TypeScript/i.test(message)) {
-    return "The generated preview could not start, but the files were saved. Ask Cognix to repair the preview.";
-  }
-  return message.slice(0, 500) || "The build paused unexpectedly. Try again.";
-}
 
 async function resolveAttachments(ids: string[], ownerId: string, projectId: string) {
   const items = await Promise.all(ids.map((id) => getAttachment(id, ownerId)));
@@ -201,14 +188,20 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
     const latestRun = await getAgentRun(run.id);
     if (latestRun && latestRun.attempt !== attempt) throw error;
     const cancelled = latestRun?.status === "cancel_requested";
+    if (!cancelled) console.error("agent.run_failed", { runId: run.id, projectId: project.id, ...describeAgentError(error) });
     const message = cancelled ? "Build cancelled." : publicAgentError(error);
+    const continuation = continuationFromError(error);
     await appendAgentRunEvent(run.id, { type: "error", message });
     terminalEventPersisted = true;
     await Promise.allSettled([
       updateProject(project.id, run.ownerId, {
         status: cancelled ? (project.publishedAt ? "published" : "draft") : project.publishedAt ? "published" : "error",
       }),
-      createMessage(project.id, "assistant", message, { error: true, agentRunId: run.id }),
+      createMessage(project.id, "assistant", message, {
+        error: true,
+        agentRunId: run.id,
+        ...(continuation ? { continuation } : {}),
+      }),
       updateAgentRun(run.id, {
         status: cancelled ? "cancelled" : "failed",
         completedAt: new Date().toISOString(),

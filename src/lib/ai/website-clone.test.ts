@@ -1,20 +1,22 @@
 import sharp from "sharp";
 import { describe, expect, it, vi } from "vitest";
-import { captureReference, cloneInstructions, cloneTarget, referenceParts } from "./website-clone";
+import { captureReference, cloneInstructions, normalizeCloneUrl, referenceParts } from "./website-clone";
 import { assertPublicUrl } from "./tools";
 import { cloneDirectory } from "./clone-run";
 
 describe("REA-Web clone mode", () => {
   it.each([
-    ["Clone https://example.com/work. Keep the navigation", "https://example.com/work"],
+    ["cognixai.in", "https://cognixai.in/"],
+    ["  https://example.com/work.  ", "https://example.com/work"],
+    ["cognixai.in/pricing", "https://cognixai.in/pricing"],
     ["https://example.com/", "https://example.com/"],
-    ["Recreate this website: example.com", "https://example.com"],
-    ["Read https://example.com and summarize", null],
-    ["Do not clone https://example.com", null],
-    ["package.json", null],
-    ["git clone https://github.com/a/b", null],
-    ["Rewrite the copy on https://example.com", null],
-  ])("routes %s", (input, expected) => expect(cloneTarget(input)).toBe(expected));
+    ["http://example.com/about)", "http://example.com/about"],
+  ])("normalizes %s", (input, expected) => expect(normalizeCloneUrl(input)).toBe(expected));
+
+  it.each(["git@github.com:a/b.git", "ftp://example.com", "javascript:alert(1)", "package.json", "hello", "", "https://"])(
+    "rejects %s as a clone URL", input => {
+      expect(() => normalizeCloneUrl(input)).toThrow();
+    });
 
   it.each(["http://localhost", "https://user:pass@example.com", "http://127.1", "http://10.0.0.3", "http://example.com:8080"])(
     "rejects nonpublic or authenticated targets %s", async url => {
