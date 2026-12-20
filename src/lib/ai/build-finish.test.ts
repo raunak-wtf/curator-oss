@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { finishRequest, requestedPages, shouldRecheckBuild, verifyFinish } from "./build-finish";
+import { finishRequest, verificationRoutes, requestedPages, shouldRecheckBuild, verifyFinish } from "./build-finish";
 import type { AccumulatedToolCall } from "./model-stream";
 import { executeToolWaves } from "./tool-batching";
 
@@ -46,6 +46,13 @@ it("probes explicitly requested pages even when the agent skipped their files", 
   expect(requested).toEqual(["/", "/team", "/team/about"]);
   expect(finishRequest({ ...batch, requested })?.routes).toContain("/team");
   expect(finishRequest({ ...batch, requested: Array.from({ length: 11 }, (_, i) => "/" + i) })).toBeNull();
+});
+
+it("retains grouped static pages on rechecks without inventing dynamic paths", () => {
+  const files = new Set(["src/app/(studio)/projects/page.tsx", "src/app/projects/[slug]/page.tsx"]);
+  const required = new Set(["/contact", "/projects/example"]);
+  expect(verificationRoutes(files, required)).toEqual(["/", "/contact", "/projects/example", "/projects"]);
+  expect(verificationRoutes(files, required)).not.toEqual(["/"]);
 });
 
 it("keeps partial streams, denied writes, failed commands and empty projects in the loop", () => {

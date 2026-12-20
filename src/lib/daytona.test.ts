@@ -1,6 +1,7 @@
 import type { Sandbox } from "@daytona/sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  wakeSandbox, ensurePreviewUrl,
   buildDevServerCommand,
   clonePublishedDependenciesCommand,
   devServerLogPath,
@@ -20,6 +21,36 @@ function sandboxReturning(result: string) {
     },
   } as unknown as Sandbox;
 }
+
+describe("sandbox wake coordination", () => {
+  it("does not wake incomplete previews", async () => {
+    await expect(ensurePreviewUrl({ sandboxId: "offline", status: "error", previewUrl: null } as import("./types").Project)).resolves.toBeNull();
+  });
+
+  it.each(["starting", "stopped"])("waits for a concurrent start from %s", async state => {
+    vi.useFakeTimers();
+    try {
+      const sandbox = {
+        id: "race", state,
+        start: vi.fn().mockRejectedValue(new Error("Sandbox state change in progress")),
+        refreshData: vi.fn(async () => { sandbox.state = "started"; }),
+      };
+      const wake = () => wakeSandbox(sandbox as unknown as Sandbox);
+      const result = Promise.all([wake(), wake()]);
+      await vi.advanceTimersByTimeAsync(1500);
+      await result;
+      expect(sandbox.start).toHaveBeenCalledTimes(state === "starting" ? 0 : 1);
+      expect(sandbox.state).toBe("started");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("propagates unrelated errors and releases the lock", async () => {
+    const sandbox = { id: "failed", state: "stopped", start: vi.fn().mockRejectedValueOnce(Error("Unauthorized")) };
+    await expect(wakeSandbox(sandbox as unknown as Sandbox)).rejects.toThrow("Unauthorized");
+    await wakeSandbox(sandbox as unknown as Sandbox);
+    expect(sandbox.start).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("getPreviewHealth", () => {
   it.each(["200", "204", "301"])("accepts HTTP %s as preview-ready", async (status) => {

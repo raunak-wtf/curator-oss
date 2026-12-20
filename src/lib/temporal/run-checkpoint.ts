@@ -12,6 +12,9 @@ export type TurnCheckpoint = {
   elapsedMs: number;
   progressMs?: number;
   repairUsed?: boolean;
+  managedStarter?: boolean;
+  missingImports?: string[];
+  requiredRoutes?: string[];
   maxAgentTurns: number;
   messages: ChatCompletionMessageParam[];
   changedPaths: string[];

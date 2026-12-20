@@ -68,7 +68,9 @@ const NEXTJS_PATTERNS: Array<{ regex: RegExp; build: (match: RegExpExecArray) =>
       category: "nextjs",
       code: "module-not-found",
       message: `Module not found: Can't resolve '${match[1]}'`,
-      suggestedFix: `Install the '${match[1]}' package or fix the import path.`,
+      suggestedFix: /^(?:@\/|\.\.?\/)/.test(match[1])
+        ? "Create the missing local module with the expected exports or correct its import path. Do not install it as a package."
+        : `Install the '${match[1]}' package or fix the import path.`,
     }),
   },
   {

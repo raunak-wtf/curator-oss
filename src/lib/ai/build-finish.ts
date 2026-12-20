@@ -52,6 +52,15 @@ const request = z.object({
   }),
 }).strict();
 
+export function verificationRoutes(changedPaths: ReadonlySet<string>, requested: Iterable<string>) {
+  const routes = new Set(["/", ...requested]);
+  for (const file of changedPaths) {
+    const page = file.replace(/\/\([^/]+\)(?=\/)/g, "").match(/^(?:src\/)?app(\/.*)\/page\.[jt]sx?$/);
+    if (page && route.safeParse(page[1]).success) routes.add(page[1]);
+  }
+  return [...routes];
+}
+
 export function finishRequest(batch: {
   calls: AccumulatedToolCall[];
   completeStream: boolean;
@@ -68,13 +77,8 @@ export function finishRequest(batch: {
   try { input = JSON.parse(last.function.arguments); } catch { return null; }
   const parsed = request.safeParse(input);
   if (!parsed.success || !reusableBuild(parsed.data.command, false)) return null;
-  const routes = new Set(["/", ...batch.requested ?? [], ...parsed.data.finish.routes]);
-  // Include static App Router pages even when omitted from the model's list.
-  for (const path of changedPaths) {
-    const page = path.match(/^(?:src\/)?app(\/.*)\/page\.[jt]sx?$/);
-    if (page && route.safeParse(page[1]).success) routes.add(page[1]);
-  }
-  if (routes.size > 10) return null;
+  const routes = verificationRoutes(changedPaths, [...batch.requested ?? [], ...parsed.data.finish.routes]);
+  if (routes.length > 10) return null;
   return { summary: parsed.data.finish.summary, routes: [...routes] };
 }
 

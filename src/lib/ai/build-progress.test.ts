@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { approvedCloudPrompt } from "../agent-questions";
 import { resolveAdaptiveTurnBudget } from "./loop-guard";
-import { repairTurns, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
+import { starterBuildWindow, repairTurns, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
 import { streamModelTurnWithRetry } from "./model-stream";
 
 describe("bounded progress and recovery", () => {
+  it("reserves time for a starter build and repairs even when a model stalls", () => {
+    expect(starterBuildWindow(230_000)).toEqual({ modelMs: 140_000, reserve: 90_000 });
+    expect(starterBuildWindow(40_000)).toEqual({ modelMs: 20_000, reserve: 20_000 });
+  });
   it("reduces batch size after provider cutoffs within useful bounds", () => {
     expect(outputLimitAdvice(0)).toContain("1200 characters");
     expect(outputLimitAdvice(4000)).toContain("2600 characters");

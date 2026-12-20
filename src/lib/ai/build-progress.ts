@@ -18,6 +18,12 @@ export function buildDeadline(baseMs: number, progressMs: number, passed: boolea
   return Math.min(baseMs + 120_000, Math.max(baseMs, progressMs + grace));
 }
 
+/** Leave a bounded repair window once the blank starter has real source. */
+export function starterBuildWindow(remainingMs: number) {
+  const reserve = Math.min(90_000, Math.floor(remainingMs / 2));
+  return { modelMs: remainingMs - reserve, reserve };
+}
+
 export function streamPolicy(model: string, remainingMs: number) {
   const slowStart = model.toLowerCase() === "olympus/apex";
   return {

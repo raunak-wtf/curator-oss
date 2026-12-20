@@ -490,7 +490,9 @@ export function WorkspaceClient({
   const [previewRevision, setPreviewRevision] = useState(0);
   const [previewFrameUrl, setPreviewFrameUrl] = useState<string | null>(initialPreviewFrameUrl ?? initialProject.previewUrl);
   const [sharePopoverOpen, setSharePopoverOpen] = useState(false);
-  const [isPreviewReconnecting, setIsPreviewReconnecting] = useState(Boolean(initialProject.sandboxId) && !security);
+  const reconnectOnOpen = Boolean(initialProject.sandboxId) && !security &&
+    (initialProject.status !== "error" || Boolean(initialProject.previewUrl));
+  const [isPreviewReconnecting, setIsPreviewReconnecting] = useState(reconnectOnOpen);
   const [visualEditEnabled, setVisualEditEnabled] = useState(false);
   const [visualEditConnecting, setVisualEditConnecting] = useState(false);
   const [visualBridgeReady, setVisualBridgeReady] = useState(false);
@@ -697,7 +699,7 @@ export function WorkspaceClient({
   }, [messages, activities, isBuilding]);
 
   useEffect(() => {
-    if (!initialProject.sandboxId || security) return;
+    if (!reconnectOnOpen) return;
     let cancelled = false;
 
     const wait = (delayMs: number) => new Promise((resolve) => window.setTimeout(resolve, delayMs));
@@ -734,7 +736,7 @@ export function WorkspaceClient({
     return () => {
       cancelled = true;
     };
-  }, [initialProject.id, initialProject.sandboxId, security]);
+  }, [initialProject.id, initialProject.sandboxId, reconnectOnOpen]);
 
   const currentPreviewUrl = project.previewUrl;
   const hasPreviewSession = !security && Boolean(project.sandboxId || currentPreviewUrl);

@@ -1,5 +1,6 @@
+import { repairImportsPrompt } from "./import-check";
 import { approximateMessageChars, completionReminders, reduceRepeatedReads } from "./turn-context";
-import { repairTurns, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
+import { starterBuildWindow, repairTurns, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
 import { sealTurn, type RecoveryPhase, type TurnCheckpoint } from "../temporal/run-checkpoint";
 import { checkSchemaTables, settleUsage } from "./run-safety";
 import path from "node:path";
@@ -8,6 +9,7 @@ import type { ChatCompletionMessageParam } from "openai/resources/chat/completio
 import { isBucketlineConfigured, listProjectBuckets } from "../cloud/bucketline";
 import { inspectProjectTables } from "../cloud/neon";
 import {
+  checkLocalImports,
   buildDevServerCommand,
   ensureSandbox,
   getPreviewHealth,
@@ -103,7 +105,7 @@ import {
   securityScannerTools,
 } from "../security/scanner-tools";
 import { agentTools, executeAgentTool } from "./tools";
-import { finishProperty, finishRequest, requestedPages, shouldRecheckBuild, verifyFinish } from "./build-finish";
+import { finishProperty, finishRequest, verificationRoutes, requestedPages, shouldRecheckBuild, verifyFinish } from "./build-finish";
 
 export const isAgentConfigured = Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL);
 
@@ -404,7 +406,7 @@ export async function runAgent(input: {
         "Build static/client pages with the frontend starter. Ask for Cloud only when the requested functionality genuinely needs a managed database, auth, storage, or email service.",
         ...(isBoundedAgentEnabled()
           ? [
-              "First deliver a self-contained, styled src/app/page.tsx with working navigation. Do not wait for a separate data module or design system. For multi-page sites use a shared layout and concise route files. Avoid scaffolding unused helpers. Send remaining write_file calls together followed in the SAME response by run_command with command npm run build and finish containing summary and routes. Curator runs the build after the writes and handles preview verification.",
+              "First deliver a self-contained, styled src/app/page.tsx with working navigation. Inline initial data and components. Never import missing local modules or rely on unwritten styles. Extract them only after their files exist. Do not wait for a separate data module or design system. For multi-page sites use a shared layout and concise route files. Avoid scaffolding unused helpers. Send remaining write_file calls together followed in the SAME response by run_command with command npm run build and finish containing summary and routes. Curator runs the build after the writes and handles preview verification.",
             ]
           : []),
       ].join(" ");
@@ -659,7 +661,11 @@ export async function runAgent(input: {
   let frontendPreviewInspected = false;
   const boundedAgentEnabled = isBoundedAgentEnabled();
   const timedBuild = boundedAgentEnabled && !security && !planMode;
-  const requested = timedBuild ? requestedPages(prompt) : [];
+  const requested = new Set(timedBuild ? requestedPages(prompt) : []);
+  for (const route of resume?.requiredRoutes ?? []) requested.add(route);
+  const managedStarter = Boolean(scaffoldAppliedNote || resume?.managedStarter);
+  let missingImports = resume?.missingImports ?? [];
+  const activePages = () => new Set([...changedPaths].filter(file => fileChanges.get(file)?.after !== null));
   const contextCompactionEnabled = isContextCompactionEnabled();
   const oneBuildPolicyEnabled = isOneBuildPolicyEnabled();
   const inferredCloudCount = inferPromptCloudFeatures(prompt).length;
@@ -841,6 +847,7 @@ export async function runAgent(input: {
 
   const loopGuard = createAgentLoopGuard();
   async function checkBuiltPreview(routes?: string[]): Promise<string | null> {
+    for (const route of routes ?? []) requested.add(route);
     if (!runtimeVerifiedClean) {
       const issue = await verifyFullStackRuntime().catch(() => "Preview failed to start. Inspect the server logs and repair the preview.");
       if (issue) {
@@ -850,14 +857,17 @@ export async function runAgent(input: {
       }
       runtimeVerifiedClean = true;
     }
-    if (routes || browser.state !== "clean") {
+    if (!routes && browser.state === "clean") return null;
+    const pages = verificationRoutes(activePages(), requested);
+    for (let i = 0; i < pages.length; i += 10) {
       await emit({ type: "status", label: "Checking the rendered preview at three widths" });
       const check = await runPerformance.withStage("probe", () =>
-        executeAgentTool(project, sandbox, "inspect_preview", { routes: routes ?? ["/"] }, { cloudEnabled: cloudState.enabled }),
+        executeAgentTool(project, sandbox, "inspect_preview", { routes: pages.slice(i, i + 10) }, { cloudEnabled: cloudState.enabled }),
       ).catch(() => null);
       browser.state = check?.browserState ?? "unavailable";
       frontendPreviewInspected = browser.state === "clean";
       previewReady = browser.state === "clean";
+      if (browser.state === "unavailable") return "Browser verification unavailable. Check the preview and retry.";
       if (browser.state === "issues") {
         return "Fix the preview issues and verify again. If hasContent is false, replace the blank starter at / with the requested homepage or a working same-origin redirect. " + redactConsoleSecrets(
           check?.output.slice(0, 2500) ?? "", Object.values(decryptedSecrets),
@@ -896,6 +906,7 @@ export async function runAgent(input: {
       usedTools, activitySequence, activity: runActivity.slice(-100),
       commands: terminal.commands, stats: terminal.stats,
       totalPromptTokens, totalCachedPromptTokens, totalCompletionTokens, modelTurnsExecuted,
+      managedStarter, missingImports, requiredRoutes: [...requested],
       completionNudges, unresolvedErrors: unresolvedErrors.slice(-6),
     });
     await input.checkpoint("ready", payload);
@@ -1029,6 +1040,10 @@ export async function runAgent(input: {
       }
 
       if (!security) messages = reduceRepeatedReads(messages);
+      const unbuiltStarter = timedBuild && managedStarter && !cloudState.enabled &&
+        changedPaths.has("src/app/page.tsx") && !changedPaths.has("package.json") &&
+        !attemptedRootBuild && !productionBuildPassed;
+      const modelWindow = unbuiltStarter ? starterBuildWindow(msRemaining).modelMs : msRemaining;
       const buildTools = [
         ...agentTools.map(tool => timedBuild && tool.function.name === "run_command"
           ? { ...tool, function: { ...tool.function, parameters: {
@@ -1081,8 +1096,8 @@ export async function runAgent(input: {
         onDiagnostic: (metrics) => console.info("agent.model_stream", { projectId: project.id, turn, ...metrics }),
         turnTimeoutMs: bounded ? buildTimeBudget.maxTurnTimeoutMs : undefined,
         extendedTurnTimeoutMs: !planMode && !security ? 180_000 : undefined,
-        ...(timedBuild ? streamPolicy(process.env.OPENAI_MODEL!, msRemaining) : {}),
-        deadlineMs: timedBuild ? runStartedAt + stopMs + 15_000 : undefined,
+        ...(timedBuild ? streamPolicy(process.env.OPENAI_MODEL!, modelWindow) : {}),
+        deadlineMs: unbuiltStarter ? runStartedAt + elapsedBeforeTurnMs + modelWindow : timedBuild ? runStartedAt + stopMs + 15_000 : undefined,
       });
       const turnResult = await runPerformance.withStage("model", async () => {
         try {
@@ -1103,7 +1118,7 @@ export async function runAgent(input: {
             await emit({ type: "status", label: "Opening attachments in compatibility mode" });
             return await runTurn();
           } else if (timedBuild && changedPaths.size && error instanceof Error
-            && error.name === "ModelStreamTimeoutError" && Date.now() - runStartedAt >= stopMs) {
+            && error.name === "ModelStreamTimeoutError" && (unbuiltStarter || Date.now() - runStartedAt >= stopMs)) {
             return null;
           } else {
             throw error;
@@ -1111,39 +1126,42 @@ export async function runAgent(input: {
         }
       });
 
-      if (!turnResult) break;
-      const { usage } = turnResult;
-      content = turnResult.content;
-      calls = turnResult.calls;
-      completeStream = turnResult.finishReason === "tool_calls" || turnResult.finishReason === "stop";
-      modelTurnsExecuted += 1;
-      const toolArgChars = calls.reduce((acc, c) => acc + c.function.name.length + c.function.arguments.length, 0);
-      if (timedBuild && turnResult.finishReason === "length") cutoffAdvice = outputLimitAdvice(toolArgChars);
-      const turnPromptTokens = usage?.promptTokens ?? estimateTokensFromChars(modelMessageChars);
-      const turnCompletionTokens = usage?.completionTokens ?? estimateTokensFromChars(content.length + toolArgChars);
-      totalPromptTokens += turnPromptTokens;
-      totalCachedPromptTokens += usage?.cachedPromptTokens ?? 0;
-      totalCompletionTokens += turnCompletionTokens;
-      runPerformance.recordModelTurn({
-        durationMs: Date.now() - modelTurnStartedAt,
-        messageChars: modelMessageChars,
-        promptTokens: turnPromptTokens,
-        cachedPromptTokens: usage?.cachedPromptTokens ?? 0,
-        completionTokens: turnCompletionTokens,
-        toolCalls: calls.length,
-      });
-
-      const summary = !calls.length && turnResult.finishReason === "stop" && Boolean(content.trim());
+      if (!turnResult && !unbuiltStarter) break;
+      if (turnResult) {
+        const { usage } = turnResult;
+        content = turnResult.content;
+        calls = turnResult.calls;
+        completeStream = turnResult.finishReason === "tool_calls" || turnResult.finishReason === "stop";
+        modelTurnsExecuted += 1;
+        const toolArgChars = calls.reduce((acc, c) => acc + c.function.name.length + c.function.arguments.length, 0);
+        if (timedBuild && turnResult.finishReason === "length") cutoffAdvice = outputLimitAdvice(toolArgChars);
+        const turnPromptTokens = usage?.promptTokens ?? estimateTokensFromChars(modelMessageChars);
+        const turnCompletionTokens = usage?.completionTokens ?? estimateTokensFromChars(content.length + toolArgChars);
+        totalPromptTokens += turnPromptTokens;
+        totalCachedPromptTokens += usage?.cachedPromptTokens ?? 0;
+        totalCompletionTokens += turnCompletionTokens;
+        runPerformance.recordModelTurn({
+          durationMs: Date.now() - modelTurnStartedAt,
+          messageChars: modelMessageChars,
+          promptTokens: turnPromptTokens,
+          cachedPromptTokens: usage?.cachedPromptTokens ?? 0,
+          completionTokens: turnCompletionTokens,
+          toolCalls: calls.length,
+        });
+      }
+      const summary = !calls.length && turnResult?.finishReason === "stop" && Boolean(content.trim());
       // A concise model summary can arrive without a build. Run it through
       // the same permission checks and tool ledger as an explicit model call.
       const missingBuild = timedBuild && summary && changedPaths.size > 0 &&
-        !attemptedRootBuild && !productionBuildPassed && (Boolean(scaffoldAppliedNote) ||
+        !attemptedRootBuild && !productionBuildPassed && (managedStarter ||
           (adaptiveBudget.category === "fullstack_new" && !repository));
-      if (missingBuild || shouldRecheckBuild({
+      const stalledStarter = unbuiltStarter && (!turnResult || (!missingImports.length && completeStream && calls.length > 0 &&
+        calls.every(call => !call.truncatedJson && isInspection(call.function.name))));
+      if (stalledStarter || missingBuild || shouldRecheckBuild({
         dirtyAfterBuild, completeStream, summary,
         inspectionTurns: calls.length && calls.every(call => !call.truncatedJson && isInspection(call.function.name))
           ? inspectionTurns + 1 : 0,
-        starter: timedBuild && Boolean(scaffoldAppliedNote) && changedPaths.has("src/app/page.tsx") &&
+        starter: timedBuild && managedStarter && changedPaths.has("src/app/page.tsx") &&
           !changedPaths.has("package.json"),
         cloudEnabled: cloudState.enabled,
       })) {
@@ -1160,7 +1178,7 @@ export async function runAgent(input: {
             }),
           },
         }];
-        await emit({ type: "status", label: missingBuild ? "Running the missing production build" : "Rechecking changes made after the last build" });
+        await emit({ type: "status", label: stalledStarter || missingBuild ? "Running the missing production build" : "Rechecking changes made after the last build" });
       }
 
       messages.push({
@@ -1281,6 +1299,7 @@ export async function runAgent(input: {
     ]);
 
     let savedWrites = 0;
+    let sourceChanged = false;
     let passedFinalCommand = false;
     const executeSingleCall = async (call: (typeof calls)[number]): Promise<ChatCompletionMessageParam> => {
       const toolInput = parseToolInput(call.function.arguments);
@@ -1571,6 +1590,7 @@ export async function runAgent(input: {
           }
           frontendPreviewInspected = result.browserVerified === true;
           if (result.browserState && routes[0] === "/" && devServerFreshSinceLastBuild &&
+            verificationRoutes(activePages(), requested).every(page => routes.includes(page)) &&
             (!("port" in toolInput) || toolInput.port === 3000)) browser.state = result.browserState;
         }
         if (["write_file", "edit_file", "batch_edit_files", "move_file", "delete_file"].includes(call.function.name)) {
@@ -1627,6 +1647,7 @@ export async function runAgent(input: {
               productionBuildPassed = false;
             }
             if (productionBuildPassed) {
+              missingImports = [];
               passedFinalCommand = call === calls.at(-1);
               cachedBuild = buildKey;
               revision = buildKey ? await nextBuildRevision(sandbox, projectRoot) : null;
@@ -1697,7 +1718,11 @@ export async function runAgent(input: {
         if (attemptedRootBuild && result.changedPaths?.length) dirtyAfterBuild = true;
         if (call.function.name === "write_file" && result.changedPaths?.length) savedWrites++;
         lastToolResultChars = Math.max(lastToolResultChars, toolOutput.length);
-        if (result.changedPaths?.length) progressMs = Date.now() - runStartedAt;
+        if (result.changedPaths?.length) {
+          progressMs = Date.now() - runStartedAt;
+          sourceChanged = true;
+          missingImports = [];
+        }
         result.changedPaths?.forEach((filePath) => changedPaths.add(filePath));
         result.fileChanges?.forEach((change) => {
           const existing = fileChanges.get(change.path);
@@ -1769,7 +1794,7 @@ export async function runAgent(input: {
     if (cutoffAdvice) messages.push({ role: "user", content: cutoffAdvice });
     if (timedBuild && changedPaths.size) {
       const finish = finishRequest({
-        calls, completeStream, savedWrites, changedPaths, requested,
+        calls, completeStream, savedWrites, changedPaths: activePages(), requested: [...requested],
         passedFinalCommand: passedFinalCommand && productionBuildPassed && !unresolvedErrors.length,
       });
       if (finish) {
@@ -1782,7 +1807,18 @@ export async function runAgent(input: {
         }
         messages.push({ role: "user", content: issue });
       }
-      if (starterPreview && changedPaths.has("src/app/page.tsx") && !productionBuildPassed &&
+      if (managedStarter && sourceChanged && !productionBuildPassed &&
+          !calls.some(call => call.function.name === "run_command")) {
+        missingImports = await runPerformance.withStage("probe", () =>
+          checkLocalImports(sandbox, projectRoot, activePages()),
+        ).catch(() => []);
+        if (missingImports.length) {
+          await emit({ type: "status", label: "Found missing local imports. Checking the required files" });
+          messages.push({ role: "user", content: repairImportsPrompt(missingImports) });
+          continue;
+        }
+      }
+      if (!missingImports.length && starterPreview && changedPaths.has("src/app/page.tsx") && !productionBuildPassed &&
         !calls.some(call => call.function.name === "run_command")) {
         const early = await runPerformance.withStage("probe", () =>
           executeAgentTool(project, sandbox, "inspect_preview", { routes: ["/"] }, { cloudEnabled: cloudState.enabled }),
@@ -1997,6 +2033,9 @@ export async function runAgent(input: {
     previousPreview = await recoverVerifiedPreview(sandbox, project, projectRoot).catch(() => false);
     finalContent = [
       "## Build checkpoint",
+      ...(missingImports.length && !productionBuildPassed
+        ? ["These local imports are missing. " + missingImports.map(name => "'" + name + "'").join(", ")]
+        : []),
       "Changes saved. " + verificationIssue.split("\n")[0].slice(0, 180),
       previousPreview ? "Showing the previous verified preview." : "No verified preview is available.",
       "Continue the build to finish the remaining work and checks.",

@@ -1,3 +1,4 @@
+import { importCheckScript, parseMissingImports } from "./ai/import-check";
 import { browserProbe, parseBrowserProbe } from "./ai/browser-probe";
 import { projectAuthOrigins } from "./project-auth-origins";
 import { createStarterImage } from "./scaffold/starter-image";
@@ -85,10 +86,52 @@ export async function withReleaseFixture(run: (sandbox: Sandbox) => Promise<void
   }
 }
 
+const waking = new Map<string, Promise<void>>();
+const transitioning = new Set(["starting", "stopping", "archiving", "resizing", "snapshotting",
+  "pending_build", "building_snapshot", "pulling_snapshot", "pausing", "resuming", "creating", "restoring"]);
+
+async function startWhenIdle(sandbox: Sandbox) {
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
+    const state = String(sandbox.state);
+    if (state === "started") return;
+    if (!transitioning.has(state)) {
+      try {
+        await sandbox.start(Math.ceil((deadline - Date.now()) / 1000));
+        return;
+      } catch (error) {
+        // The preview server and Temporal worker can race across processes.
+        if (!(error instanceof Error && /state change in progress|already start(?:ed|ing)/i.test(error.message))) throw error;
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    await sandbox.refreshData();
+  }
+  throw new Error("Workspace is still changing state. Wait a moment and retry the build.");
+}
+
+export async function wakeSandbox(sandbox: Sandbox) {
+  if (String(sandbox.state) === "started") return;
+  const pending = waking.get(sandbox.id);
+  if (pending) {
+    await pending;
+    await sandbox.refreshData();
+    if (String(sandbox.state) === "started") return;
+    return wakeSandbox(sandbox);
+  }
+  const job = startWhenIdle(sandbox);
+  waking.set(sandbox.id, job);
+  try {
+    await job;
+  } finally {
+    waking.delete(sandbox.id);
+  }
+}
+
 export async function getSandbox(project: Project): Promise<Sandbox | null> {
   if (!project.sandboxId) return null;
   const sandbox = await getClient().get(project.sandboxId);
-  if (String(sandbox.state) !== "started") await sandbox.start(90);
+  await wakeSandbox(sandbox);
   return sandbox;
 }
 
@@ -199,6 +242,17 @@ export function buildDevServerCommand(root: string, port = 3000) {
 
 // A dev server can still serve the empty starter or a streamed error with HTTP 200
 // while Next recompiles the first page. Keep HTML inside the sandbox.
+export async function checkLocalImports(sandbox: Sandbox, root: string, paths: ReadonlySet<string>) {
+  const files = [...paths].filter(file => /^src\/[\w/()[\].-]+\.[jt]sx?$/.test(file) &&
+    file.length <= 240 && !file.split("/").includes("..")).slice(-32);
+  if (!files.length) return [];
+  const check = await sandbox.process.executeCommand(
+    "timeout 6s node -e " + shellQuote(importCheckScript) + " " + shellQuote(JSON.stringify(files)),
+    root, undefined, 8,
+  );
+  return check.exitCode === 0 ? parseMissingImports(check.result) : [];
+}
+
 export async function hasGeneratedHomepage(sandbox: Sandbox) {
   const check = String.raw`
     (async () => {
@@ -433,10 +487,9 @@ export async function renderedHomepage(sandbox: Sandbox, root: string) {
 }
 
 export async function ensurePreviewUrl(project: Project, port = 3000) {
+  if (port === 3000 && project.status === "error" && !project.previewUrl) return null;
   const sandbox = await getSandbox(project);
   if (!sandbox) return null;
-
-  if (port === 3000 && project.status === "error" && !project.previewUrl) return null;
   if (port === 3000 && project.status === "error" && !(await getPreviewHealth(sandbox)).healthy) {
     if (!await recoverVerifiedPreview(sandbox, project, await getProjectRoot(sandbox))) return null;
   }
@@ -1313,7 +1366,7 @@ export async function readSandboxRuntimeLogs(
     if (options?.skipWake) {
       return { serverLogs: "", previewHealthy: false, previewStatus: "stopped", sandboxRunning: false };
     }
-    await sandbox.start(90);
+    await wakeSandbox(sandbox);
   }
 
   const maxLines = Math.max(20, Math.min(400, Math.trunc(options?.maxLines ?? 160)));
