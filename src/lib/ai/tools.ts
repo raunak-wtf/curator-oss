@@ -539,7 +539,7 @@ export function isPrivateNetworkAddress(address: string) {
   return true;
 }
 
-async function assertPublicUrl(value: string) {
+export async function assertPublicUrl(value: string) {
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol)) throw new Error("Only public HTTP(S) URLs can be fetched.");
   if (url.username || url.password) throw new Error("URLs containing credentials are not allowed.");

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reverse engineer a website"
+  short_description: "Rebuild any public website 1:1 from its URL"
+  default_prompt: "Use $reverse-engineer-website to rebuild this URL as a responsive Next.js site, compare it side by side with the original and fix the differences, then add its animations and working interactive sections."

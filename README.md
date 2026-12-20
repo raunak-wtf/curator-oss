@@ -137,7 +137,7 @@ The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Nex
 | Feature | Curator | Lovable | v0 (Vercel) | How Curator Implements It |
 | :--- | :---: | :---: | :---: | :--- |
 | **Prompt-to-App** | **Yes** | Yes | Yes | Multi-turn streaming agent (`Build`, `Plan`, and `Security` modes) in `src/lib/ai/runner.ts` |
-| **Native Design Intelligence** | **Yes (Automatic)** | Yes | Yes | Contextual design blueprints, six integrated design methods, versioned frontend scaffold, rendered critique/refinement gate, responsive and state-quality checks |
+| **Native Design Intelligence** | **Yes (Automatic)** | Yes | Yes | Contextual design blueprints, two default design skills and optional REA-Web cloning, versioned frontend scaffold, rendered critique/refinement gate, responsive and state-quality checks |
 | **AI Code Editing** | **Yes** | Yes | Yes | Surgical `edit_file`, `write_file`, `delete_file`, regex search, and per-build checkpoint restore |
 | **Terminal Execution** | **Yes (Full Linux VM)** | Limited | Sandbox | Isolated Daytona Linux container per project (`src/lib/daytona.ts`) with persistent shell sessions |
 | **Live Preview** | **Yes + Access Control** | Yes | Yes | Wildcard `<adj>-<noun>-<id8>.<domain>` HTTPS subdomains, Desktop/Tablet/Phone stage, auto-sleep leases |
@@ -182,6 +182,19 @@ The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Nex
   - Prompts, source files, tool output, and provider secrets never enter Temporal history. Workers receive only run IDs and reconstruct authorized context from Curator storage. Credit settlement uses the run UUID as an idempotency key so Activity replay cannot charge twice.
   - Agent runs and production publishing use separate task queues and concurrency limits. The legacy in-process runner remains available as a rollback path while the feature flag is off.
 
+### Clone a public website
+
+In **Build**, paste a public page URL by itself or describe the changes you want alongside it.
+
+> Clone https://example.com and adapt the layout for a small design studio. Keep it responsive and use my own copy.
+
+Curator sends the first public page URL to Context.dev for full-page desktop and mobile screenshots, text, metadata and an image inventory. The agent rebuilds the visible page as editable components, checks the preview and compares screenshots. It can make up to two targeted visual corrections. The reported percentages measure pixel differences, including intentional changes. They do not measure functionality.
+
+- Set `CONTEXT_DEV_API_KEY` in the server and Temporal worker environments, then restart both. Use a vision-capable model. Captures consume provider credits. Plan and Security never initiate captures.
+- Use public HTTP(S) URLs without credentials, query strings or fragments. Use only material you have permission to reuse. The clone covers one page, excluding private content, login flows, payment collection and backend services.
+- The agent can use the image inventory. Automatic bulk downloading is disabled. Motion inspection is restricted to the original origin, so CDN-hosted or blocked resources may affect the result.
+- [REA-Web](https://github.com/Atharvsinh-codez/REA-Web) is bundled under `vendor/rea-web`. See the [integration notes](vendor/rea-web/CURATOR.md) for the pinned version and adaptations.
+
 ### Native Design Intelligence & Golden Frontend Scaffold
 - **Automatic, Contextual Activation**:
   - Build and Plan use native adaptations of Anthropic Frontend Design and Taste Skill. Both activate automatically for frontend work and stay out of Security mode.
@@ -190,7 +203,6 @@ The host currently pins Next.js **16.2.10**. Starter template **2.0.0** pins Nex
   - Genuinely new projects receive a deterministic Next.js/Tailwind foundation with Geist, Lucide, semantic light/dark design tokens, focus and coarse-pointer accessibility, reduced-motion behavior, and reusable Button, Field/Input, Skeleton, and Empty State primitives.
   - New apps start with the base frontend scaffold. Database, Better Auth, Storage, and Email are added when the requested features need them and the owner approves Cloud. Static landing pages can go straight to the preview.
   - For substantial UI changes the agent is prompted to inspect key routes, repair visible problems and verify the result. Reading a guide is optional.
-  - Substantive frontend work must load an appropriate design guide and inspect the rendered key routes after the last edit. The agent critiques hierarchy, typography, spacing, responsive composition, overflow, states, and generic AI patterns, fixes the highest-impact issues, then completes normal production-build and runtime verification.
 
 ---
 

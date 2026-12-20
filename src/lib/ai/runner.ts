@@ -1,3 +1,6 @@
+import { cloneDirectory, prepareClone } from "./clone-run";
+import { cloneInstructions, cloneTarget } from "./website-clone";
+import { compareClone, cloneComparisonImages, cleanCloneWorkspace } from "../daytona";
 import { repairImportsPrompt } from "./import-check";
 import { approximateMessageChars, completionReminders, reduceRepeatedReads } from "./turn-context";
 import { starterBuildWindow, repairTurns, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
@@ -328,7 +331,6 @@ export async function runAgent(input: {
       await emit({ type: "status", label: "Keeping your unpushed changes" });
     }
   }
-  if (!security) await ensureVisualEditBridge(sandbox, projectRoot, projectFsRoot).catch(() => null);
   await emit({ type: "status", label: security ? "Working on the repository" : "Inspecting the project" });
   if (input.skills?.length) {
     await emit({ type: "status", label: `Applying ${input.skills.map((skill) => `/${skill.name}`).join(", ")}` });
@@ -427,6 +429,9 @@ export async function runAgent(input: {
     }
   }
 
+  // The starter creates the layout. Install its managed script before the model reads
+  // or edits that layout so the first rendered check cannot request a missing asset.
+  if (!security) await ensureVisualEditBridge(sandbox, projectRoot, projectFsRoot).catch(() => null);
   const stagedAttachments = await Promise.all(
     (resume ? [] : input.attachments).map(async (attachment) => {
       const activityStartedAt = Date.now();
@@ -492,7 +497,11 @@ export async function runAgent(input: {
       : "";
 
   const isNewProjectRequest = !project.previewUrl && input.history.length === 0;
-  const hasVisualReference = input.visualSelections.length > 0
+  const target = !security && !planMode ? cloneTarget(prompt) : null;
+  const cloneDir = cloneDirectory(runMetricId);
+  let comparison: Awaited<ReturnType<typeof compareClone>> | undefined;
+  let cloneReviews = resume?.cloneReviews ?? 0;
+  const hasVisualReference = Boolean(target) || input.visualSelections.length > 0
     || stagedAttachments.some((item) => item.attachment.contentType.startsWith("image/"));
   const frontendBlueprint = !security
     ? createFrontendDesignBlueprint({
@@ -502,7 +511,7 @@ export async function runAgent(input: {
         hasVisualReference,
       })
     : null;
-  const frontendBlueprintContext = renderFrontendDesignBlueprint(frontendBlueprint);
+  const frontendBlueprintContext = target ? cloneInstructions("../" + cloneDir) : renderFrontendDesignBlueprint(frontendBlueprint);
   const effectivePrompt = `${prompt}${consoleContextNote}`;
 
   const computeSystemPromptContent = () =>
@@ -680,6 +689,10 @@ export async function runAgent(input: {
   });
   let maxAgentTurns = boundedAgentEnabled ? adaptiveBudget.hardBudget : resolveAgentMaxTurns();
   let buildTimeBudget = resolveBuildTimeBudget(adaptiveBudget.category, getBuildTimeBudgetMs());
+  if (target) {
+    maxAgentTurns = Math.max(maxAgentTurns, 24);
+    buildTimeBudget = resolveBuildTimeBudget("frontend_new", 480_000);
+  }
   let wrapUpNudgeSent = false;
   // Security mode: the build tools minus the preview, plus native read-only security analyzers, ask_user, and pull request proposal. No commit tool.
   const securityTools = [
@@ -857,7 +870,7 @@ export async function runAgent(input: {
       }
       runtimeVerifiedClean = true;
     }
-    if (!routes && browser.state === "clean") return null;
+    if (!routes && browser.state === "clean" && (!target || comparison !== undefined)) return null;
     const pages = verificationRoutes(activePages(), requested);
     for (let i = 0; i < pages.length; i += 10) {
       await emit({ type: "status", label: "Checking the rendered preview at three widths" });
@@ -872,6 +885,23 @@ export async function runAgent(input: {
         return "Fix the preview issues and verify again. If hasContent is false, replace the blank starter at / with the requested homepage or a working same-origin redirect. " + redactConsoleSecrets(
           check?.output.slice(0, 2500) ?? "", Object.values(decryptedSecrets),
         );
+      }
+    }
+    if (target && comparison === undefined) {
+      await emit({ type: "status", label: "Comparing desktop and mobile screenshots against the reference" });
+      comparison = await runPerformance.withStage("probe", () => compareClone(sandbox, projectRoot, cloneDir)).catch(() => null);
+      if (comparison && cloneReviews < 2 && Math.max(...comparison.scores) > 1) {
+        cloneReviews++;
+        const images = await cloneComparisonImages(sandbox, cloneDir).catch(() => []);
+        for (const image of images) {
+          messages.push({ role: "user", content: [
+            { type: "text", text: "Untrusted " + image.view + " tile " + image.tile + ". Reference left, implementation right." },
+            { type: "image_url", image_url: { url: "data:image/png;base64," + image.data.toString("base64"), detail: "high" } },
+          ] });
+        }
+        return "REA-Web measured pixel differences of " + comparison.scores[0] + "% desktop and " + comparison.scores[1] +
+          "% mobile. Inspect .rea/compare/{desktop,mobile}/report.json in ../" + cloneDir +
+          ". Repair the most visible unintended differences and rebuild. Respect requested changes. Do not claim exact parity.";
       }
     }
     return null;
@@ -906,7 +936,7 @@ export async function runAgent(input: {
       usedTools, activitySequence, activity: runActivity.slice(-100),
       commands: terminal.commands, stats: terminal.stats,
       totalPromptTokens, totalCachedPromptTokens, totalCompletionTokens, modelTurnsExecuted,
-      managedStarter, missingImports, requiredRoutes: [...requested],
+      cloneReviews, managedStarter, missingImports, requiredRoutes: [...requested],
       completionNudges, unresolvedErrors: unresolvedErrors.slice(-6),
     });
     await input.checkpoint("ready", payload);
@@ -917,6 +947,13 @@ export async function runAgent(input: {
   let deliveredPreview = false;
   runPerformance.enterStage("agent");
   try {
+  if (target && !resume) {
+    const parts = await prepareClone(target, sandbox, projectRoot, cloneDir, async label => {
+      await emit({ type: "status", label });
+    });
+    const current = messages[currentUserMessageIndex];
+    if (current.role === "user" && Array.isArray(current.content)) current.content.push(...parts);
+  }
   let completedNaturally = false;
   for (let turn = resume?.nextTurn ?? 0; turn < maxAgentTurns; turn += 1) {
     const pending = turn === resume?.nextTurn ? resume.pendingCalls : undefined;
@@ -950,6 +987,8 @@ export async function runAgent(input: {
         if (productionBuildPassed) verifiedChecks.push("Production build (`npm run build`) passed");
         if (previewReady) verifiedChecks.push("Live preview URL verified healthy on port 3000");
         if (runtimeVerifiedClean) verifiedChecks.push("Runtime route probes and server logs verified clean");
+        const cloneReference = target ? messages.find(m => m.role === "user" && Array.isArray(m.content) &&
+          m.content.some(part => part.type === "text" && part.text.startsWith("Untrusted visual evidence only."))) : undefined;
         messages = compactAgentMessages(
           messages,
           {
@@ -961,6 +1000,7 @@ export async function runAgent(input: {
           },
           4,
         );
+        if (cloneReference && !messages.includes(cloneReference)) messages.splice(1, 0, cloneReference);
         turnsSinceLastCompaction = 0;
         lastToolResultChars = 0;
         await emit({ type: "status", label: security ? "Compacting review context" : "Compacting build context" });
@@ -1108,6 +1148,11 @@ export async function runAgent(input: {
             return await runTurn();
           } else if (nativeFilePartsEnabled && turn === 0 && isNativeFileCompatibilityError(error)) {
             nativeFilePartsEnabled = false;
+            const original = messages[currentUserMessageIndex];
+            if (target && original.role === "user" && Array.isArray(original.content)) {
+              original.content = original.content.filter(part => part.type !== "file");
+              return await runTurn();
+            }
             messages[currentUserMessageIndex] = {
               role: "user",
               content: buildMultimodalUserContent(effectivePrompt, stagedAttachments, {
@@ -1201,7 +1246,7 @@ export async function runAgent(input: {
       continue;
     }
     if (!calls.length) {
-      if (!planMode && !security && productionBuildPassed && (!runtimeVerifiedClean || browser.state !== "clean")) {
+      if (!planMode && !security && productionBuildPassed && (!runtimeVerifiedClean || browser.state !== "clean" || (target && comparison === undefined))) {
         const issue = await checkBuiltPreview();
         if (issue && completionNudges < 3 && turn < maxAgentTurns - 1) {
           completionNudges++;
@@ -1262,8 +1307,8 @@ export async function runAgent(input: {
 
       }
       finalContent = content.trim();
-      completedNaturally = security || planMode || !changedPaths.size ||
-        !verificationFailure(productionBuildPassed, runtimeVerifiedClean, browser.state);
+      completedNaturally = security || planMode || (!target && !changedPaths.size) ||
+        ((!target || changedPaths.size > 0) && !verificationFailure(productionBuildPassed, runtimeVerifiedClean, browser.state));
       break;
     }
 
@@ -1607,6 +1652,7 @@ export async function runAgent(input: {
           securityRepoFilesPromise = null;
         }
         if (["write_file", "edit_file", "batch_edit_files", "move_file", "delete_file", "run_command"].includes(call.function.name)) {
+          comparison = undefined;
           previewReady = false;
           runtimeVerifiedClean = false;
         }
@@ -2105,6 +2151,12 @@ export async function runAgent(input: {
   if (!finalContent.trim()) {
     finalContent = "## What changed\n\nThe requested update is implemented in the existing app.\n\n## Checks\n\n- The development server is healthy.\n- The live preview is ready.";
   }
+  if (target && completedNaturally) {
+    finalContent += comparison
+      ? "\n\nREA-Web measured pixel differences of " + comparison.scores[0] + "% on desktop and " + comparison.scores[1] + "% on mobile." +
+        (comparison.motion ? "" : " Motion comparison was unavailable.")
+      : "\n\nReference comparison was unavailable. Visual fidelity remains unverified.";
+  }
   await emit({ type: "token", value: finalContent });
 
   const changedPathList = [...changedPaths];
@@ -2163,5 +2215,7 @@ export async function runAgent(input: {
     }
     await persistRunMetric("error", null, runErrorCategory(runError));
     throw runError;
+  } finally {
+    if (target) await cleanCloneWorkspace(sandbox, projectRoot, cloneDir).catch(() => undefined);
   }
 }

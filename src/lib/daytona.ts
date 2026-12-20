@@ -1,3 +1,6 @@
+import { readFile, readdir } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
+import { scriptDir, vendorRoot } from "./ai/website-clone";
 import { importCheckScript, parseMissingImports } from "./ai/import-check";
 import { browserProbe, parseBrowserProbe } from "./ai/browser-probe";
 import { projectAuthOrigins } from "./project-auth-origins";
@@ -1436,3 +1439,75 @@ export async function clearSandboxRuntimeLogs(project: Project): Promise<void> {
 }
 
 // Keep every Daytona lifecycle operation behind this module.
+
+// REA-Web lives alongside the app, never inside its Git tree or public directory.
+export async function stageCloneTools(
+  sandbox: Sandbox, root: string, directory: string, files: Record<string, Buffer>, url: URL, address: string,
+) {
+  const cwd = path.posix.join(path.posix.dirname(root), directory);
+  const entries = await readdir(vendorRoot, { recursive: true, withFileTypes: true });
+  const pack = await Promise.all(entries.filter(e => e.isFile()).map(async e => {
+    const file = path.join(e.parentPath, e.name);
+    return [path.relative(vendorRoot, file).split(path.sep).join("/"), await readFile(/* turbopackIgnore: true */ file, "utf8")];
+  }));
+  const unpack = 'const fs=require("fs"); for(const [file,data] of JSON.parse(require("zlib").gunzipSync(fs.readFileSync("tools.gz")).toString())) {fs.mkdirSync(require("path").dirname(file),{recursive:true});fs.writeFileSync(file,data)}';
+  const init = await sandbox.process.executeCommand("mkdir -m 700 " + shellQuote(directory) +
+    " && mkdir -p " + shellQuote(directory + "/.rea/reference"), path.posix.dirname(root), undefined, 10);
+  if (init.exitCode) throw new Error("Could not prepare the clone workspace. Retry the build.");
+  await sandbox.fs.uploadFiles([
+    { destination: directory + "/tools.gz", source: gzipSync(JSON.stringify(pack)) },
+    ...Object.entries(files).map(([name, source]) => ({ destination: directory + "/.rea/reference/" + name, source })),
+  ]);
+  const setup = await sandbox.process.executeCommand([
+    "node -e " + shellQuote(unpack),
+    "npm ci --prefix " + scriptDir + " --ignore-scripts --no-audit --no-fund",
+    ...["desktop", "mobile"].map(view => "node " + scriptDir + "/slice.mjs .rea/reference/" + view + ".png"),
+  ].join(" && "), cwd, undefined, 90);
+  if (setup.exitCode) throw new Error("REA-Web tool setup failed. Check sandbox storage and npm access and retry.");
+  const result = await sandbox.process.executeCommand(browserEnv +
+    "timeout 40s node " + scriptDir + "/probe.mjs " + shellQuote(url.href) +
+    " --max-hover 10 --out .rea/motion/reference > probe.log 2>&1 && head -c 2200 .rea/motion/reference/summary.md",
+    cwd, { REA_PIN: "MAP " + url.hostname + " " + address + ", MAP * ~NOTFOUND" }, 45).catch(() => null);
+  return result?.exitCode === 0 ? result.result : "";
+}
+
+export async function cleanCloneWorkspace(sandbox: Sandbox, root: string, directory: string) {
+  if (!/^\.curator-rea-[a-f0-9]{20}$/.test(directory)) return;
+  await sandbox.process.executeCommand("rm -rf -- " + shellQuote(directory), path.posix.dirname(root), undefined, 15);
+}
+
+const browserEnv = 'export REA_BROWSER="$(find /opt/curator-browser -type f -name chrome-headless-shell -print -quit 2>/dev/null)"; ';
+
+export async function compareClone(sandbox: Sandbox, root: string, directory: string) {
+  const cwd = path.posix.join(path.posix.dirname(root), directory);
+  const cmd = [
+    "node " + scriptDir + "/snapshot.mjs http://127.0.0.1:3000",
+    ...["desktop", "mobile"].map(view => "node " + scriptDir + "/compare.mjs .rea/reference/" + view +
+      ".png .rea/build/" + view + ".png --out .rea/compare/" + view),
+  ].join(" && ");
+  const result = await sandbox.process.executeCommand(browserEnv + cmd, cwd, undefined, 80);
+  if (result.exitCode) return null;
+  const scores = [...result.result.matchAll(/Overall mismatch: ([\d.]+)%/g)].map(m => Number(m[1]));
+  if (scores.length !== 2 || scores.some(n => !(n >= 0 && n <= 100))) return null;
+  const motion = await sandbox.process.executeCommand(browserEnv +
+    "timeout 35s node " + scriptDir + "/probe.mjs http://127.0.0.1:3000 --max-hover 10 --out .rea/motion/build --against .rea/motion/reference/report.json",
+    cwd, undefined, 40).catch(() => null);
+  return { scores, motion: motion?.exitCode === 0 };
+}
+
+export async function cloneComparisonImages(sandbox: Sandbox, directory: string) {
+  const images = [];
+  for (const view of ["desktop", "mobile"]) {
+    const prefix = directory + "/.rea/compare/" + view;
+    const report = JSON.parse((await sandbox.fs.downloadFile(prefix + "/report.json")).toString());
+    const tile = report.worstTiles?.[0];
+    if (!Number.isSafeInteger(tile) || tile < 1 || tile > 100) continue;
+    const file = prefix + "/tile-" + String(tile).padStart(2, "0") + ".png";
+    const info = await sandbox.fs.getFileDetails(file);
+    if (info.size > 4_000_000) continue;
+    const data = await sandbox.fs.downloadFile(file);
+    if (data.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") continue;
+    images.push({ view, tile, data });
+  }
+  return images;
+}

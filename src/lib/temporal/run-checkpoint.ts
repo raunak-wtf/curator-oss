@@ -13,6 +13,7 @@ export type TurnCheckpoint = {
   progressMs?: number;
   repairUsed?: boolean;
   managedStarter?: boolean;
+  cloneReviews?: number;
   missingImports?: string[];
   requiredRoutes?: string[];
   maxAgentTurns: number;

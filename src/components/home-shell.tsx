@@ -287,7 +287,7 @@ export function HomeShell({ viewer, projects = [], initialRepository = null, bil
                     ? repository
                       ? `Ask about ${repository}, or press Enter for a full review`
                       : "Ask security questions, review vulnerabilities, or @mention"
-                    : "Ask anything, or type / for skills"
+                    : "Describe an app, paste a URL to clone, or type / for skills"
                 }
                 aria-label={mode === "security" ? "Describe what to review" : "Describe what you want to build"}
                 className="block min-h-[44px] max-h-[220px] w-full resize-none bg-transparent px-1.5 text-[15px] leading-6 text-white outline-none placeholder:text-white/40 [&:focus-visible]:outline-none"
