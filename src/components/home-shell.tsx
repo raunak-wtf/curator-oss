@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, AtSign, Mic, Plus } from "lucide-react";
+import { ArrowRight, ArrowUp, AtSign, Mic, Plus, X } from "lucide-react";
 import { PixelLoader } from "@/components/pixel-loader";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
@@ -29,11 +29,13 @@ type HomeShellProps = {
 };
 
 export const SECURITY_PATH = "/security-scanner";
+const SIGN_IN_DRAFT = "curator:sign-in-draft";
 
 export function HomeShell({ viewer, projects = [], initialRepository = null, billing = null }: HomeShellProps) {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const signInRef = useRef<HTMLDialogElement>(null);
   const [prompt, setPrompt] = useState("");
   const pathname = usePathname();
   const routeMode = pathname?.startsWith(SECURITY_PATH) ? "security" : "code";
@@ -94,12 +96,47 @@ export function HomeShell({ viewer, projects = [], initialRepository = null, bil
     });
   }
 
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("resumeDraft")) return;
+    url.searchParams.delete("resumeDraft");
+    window.history.replaceState(null, "", url.pathname + url.search);
+    try {
+      const draft = sessionStorage.getItem(SIGN_IN_DRAFT);
+      sessionStorage.removeItem(SIGN_IN_DRAFT);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- restore the tab's draft after the Auth0 redirect
+      if (draft) setPrompt(draft);
+      textareaRef.current?.focus();
+    } catch {
+      toast.error("Couldn’t restore your draft. Paste your prompt again.");
+    }
+  }, []);
+
+  function signIn() {
+    const query = new URLSearchParams({ resumeDraft: "1" });
+    if (mode === "security" && repository) query.set("repo", repository);
+    try {
+      sessionStorage.setItem(SIGN_IN_DRAFT, prompt);
+    } catch {
+      if (prompt && !window.confirm("This browser can’t save your prompt. Sign in without saving it?")) return;
+      query.delete("resumeDraft");
+    }
+    const path = mode === "security" ? SECURITY_PATH : "/";
+    window.location.assign("/auth/login?returnTo=" + encodeURIComponent(path + "?" + query));
+  }
+
+  function requestSignIn() {
+    setIsCreating(false);
+    signInRef.current?.showModal();
+  }
+
   async function handleSubmit() {
     if (isCreating || skillCommands.runCommand(prompt)) return;
     const security = mode === "security";
     // In Security mode, a chosen repository with an empty prompt runs a full review.
     const trimmed = prompt.trim() || (security && repository ? `Run a full security review of ${repository}.` : "");
     if (trimmed.length < 2) return;
+    if (!viewer) return requestSignIn();
     setIsCreating(true);
 
     try {
@@ -109,7 +146,9 @@ export function HomeShell({ viewer, projects = [], initialRepository = null, bil
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(security ? { prompt: effectivePrompt, mode: "security", repository: repository ?? undefined } : { prompt: effectivePrompt }),
       });
-      const payload = await response.json();
+      if (response.status === 401) return requestSignIn();
+      const payload = await response.json().catch(() => null);
+      if (!payload) throw new Error("Couldn’t start your project. Please try again.");
       if (response.status === 402) {
         setPaywall({
           reason: payload.code === "CREDITS_EXHAUSTED" ? "credits_exhausted" : "subscription_required",
@@ -128,7 +167,9 @@ export function HomeShell({ viewer, projects = [], initialRepository = null, bil
           method: "POST",
           body: formData,
         });
-        const uploadPayload = await upload.json();
+        if (upload.status === 401) return requestSignIn();
+        const uploadPayload = await upload.json().catch(() => null);
+        if (!uploadPayload) throw new Error("Couldn’t upload your attachment. Please try again.");
         if (!upload.ok) throw new Error(uploadPayload.error ?? `Could not upload ${file.name}.`);
         attachmentIds.push(uploadPayload.attachment.id);
       }
@@ -395,6 +436,33 @@ export function HomeShell({ viewer, projects = [], initialRepository = null, bil
         <AppDither className="inset-x-0 bottom-0 z-0 h-[40%] opacity-70 [mask-image:linear-gradient(to_top,black_35%,transparent)]" />
       </main>
       {skillCommands.dialogs}
+      <dialog
+        ref={signInRef}
+        aria-labelledby="sign-in-title"
+        aria-describedby="sign-in-description"
+        onClose={() => textareaRef.current?.focus()}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+        className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-white/15 bg-[#202020] p-0 text-white shadow-2xl backdrop:bg-black/65 backdrop:backdrop-blur-sm"
+      >
+        <div className="relative p-7 text-center">
+          <Image src="/cognix-logo-192.png" alt="" width={44} height={44} className="mx-auto mb-4" />
+          <h2 id="sign-in-title" className="text-2xl font-semibold tracking-tight">Sign in to continue</h2>
+          <p id="sign-in-description" className="mt-2 text-sm leading-6 text-white/70">
+            {viewer ? "Your session expired. " : ""}
+            {mode === "security" ? "Sign in to review your repository." : "Sign in to build your app and save your work."}
+            {prompt && " Your prompt will be here when you return."}
+            {files.length > 0 && " Please reattach your files after signing in."}
+          </p>
+          <button type="button" onClick={signIn} className="mt-6 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-white text-sm font-semibold text-black hover:bg-white/90">
+            Sign in to Curator <ArrowRight size={16} aria-hidden="true" />
+          </button>
+          <button type="button" aria-label="Close sign-in dialog" onClick={() => signInRef.current?.close()} className="absolute top-2 right-2 grid size-11 place-items-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white">
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+      </dialog>
       <BillingPaywallDialog
         open={Boolean(paywall)}
         reason={paywall?.reason ?? "subscription_required"}
