@@ -13,6 +13,12 @@ export type TurnCheckpoint = {
   progressMs?: number;
   repairUsed?: boolean;
   capRecoveryUsed?: boolean;
+  compilerIssue?: string;
+  compilerDeadlineMs?: number;
+  compilerRebuildUsed?: boolean;
+  compilerDirty?: boolean;
+  contractState?: { writes: number; probes: number; definitions: string; errors: string };
+  earlyPreviewAttempts?: number;
   /** Credited wait for provider pacing and 429/5xx backoff, added back to the timed build budget. */
   providerWaitMs?: number;
   managedStarter?: boolean;

@@ -4,6 +4,7 @@ import { scriptDir, vendorRoot } from "./ai/website-clone";
 import { motionComparison, motionSheet } from "./ai/clone-review";
 import { behaviorDiff, coverageLimits, evidenceBudget, motionSamples } from "./ai/clone-motion";
 import { importCheckScript, parseMissingImports } from "./ai/import-check";
+import { contractProbe, parseContracts } from "./ai/project-contracts";
 import { browserProbe, parseBrowserProbe } from "./ai/browser-probe";
 import { projectAuthOrigins } from "./project-auth-origins";
 import { createStarterImage } from "./scaffold/starter-image";
@@ -247,6 +248,14 @@ export function buildDevServerCommand(root: string, port = 3000) {
 
 // A dev server can still serve the empty starter or a streamed error with HTTP 200
 // while Next recompiles the first page. Keep HTML inside the sandbox.
+export async function inspectProjectContracts(sandbox: Sandbox, root: string) {
+  const result = await sandbox.process.executeCommand(
+    "test -f tsconfig.json && test -d node_modules/typescript && timeout 10s node --max-old-space-size=512 -e " +
+      shellQuote(contractProbe), root, undefined, 13,
+  );
+  return result.exitCode === 0 ? parseContracts(result.result) : null;
+}
+
 export async function checkLocalImports(sandbox: Sandbox, root: string, paths: ReadonlySet<string>) {
   const files = [...paths].filter(file => /^src\/[\w/()[\].-]+\.[jt]sx?$/.test(file) &&
     file.length <= 240 && !file.split("/").includes("..")).slice(-32);

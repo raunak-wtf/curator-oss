@@ -34,6 +34,13 @@ const TS_PATTERNS: Array<{ regex: RegExp; build: (match: RegExpExecArray) => Par
 
 const NEXTJS_PATTERNS: Array<{ regex: RegExp; build: (match: RegExpExecArray) => ParsedDiagnostic | null }> = [
   {
+    regex: /Export ([\w$]+) doesn't exist in target module/,
+    build: ([message]) => ({
+      category: "nextjs", code: "missing-export", message,
+      suggestedFix: "Match the imported name to the actual module export and verify its arguments.",
+    }),
+  },
+  {
     regex: /You're importing a component that needs (\w+)[^\n]*?["']([^"']+)["']/,
     build: (match) => ({
       category: "nextjs",
@@ -210,14 +217,14 @@ const PATTERN_GROUPS = [
 ];
 
 function diagnosticKey(diagnostic: ParsedDiagnostic): string {
-  return `${diagnostic.category}:${diagnostic.code}:${diagnostic.filePath ?? ""}:${diagnostic.line ?? ""}`;
+  return JSON.stringify([diagnostic.category, diagnostic.code, diagnostic.filePath, diagnostic.line, diagnostic.message]);
 }
 
 export function parseBuildDiagnostics(output: string, maxItems = 12): ParsedDiagnostic[] {
   const diagnostics: ParsedDiagnostic[] = [];
   const seen = new Set<string>();
 
-  for (const line of output.split("\n")) {
+  for (const line of output.replace(/\u001b\[[\d;]*m/g, "").split(/\r?\n/)) {
     for (const pattern of PATTERN_GROUPS) {
       const match = pattern.regex.exec(line);
       if (!match) {

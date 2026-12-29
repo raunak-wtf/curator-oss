@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { reusableBuild } from "./build-progress";
+import { rootBuildAttempt } from "./compiler-recovery";
 import type { AccumulatedToolCall } from "./model-stream";
 
 export const finishProperty = {
@@ -76,7 +76,7 @@ export function finishRequest(batch: {
   let input: unknown;
   try { input = JSON.parse(last.function.arguments); } catch { return null; }
   const parsed = request.safeParse(input);
-  if (!parsed.success || !reusableBuild(parsed.data.command, false)) return null;
+  if (!parsed.success || !rootBuildAttempt(parsed.data.command, false)) return null;
   const routes = verificationRoutes(changedPaths, [...batch.requested ?? [], ...parsed.data.finish.routes]);
   if (routes.length > 10) return null;
   return { summary: parsed.data.finish.summary, routes: [...routes] };

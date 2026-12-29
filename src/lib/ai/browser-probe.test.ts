@@ -28,3 +28,16 @@ it("flags mobile overflow, missing content and browser errors", () => {
     expect(parseBrowserProbe(JSON.stringify({ ...report, ...issue }))?.clean).toBe(false);
   }
 });
+
+it("requires matching mobile browser evidence from each secondary page", () => {
+  const routes = ["/journeys"];
+  const check = (row: object) => parseBrowserProbe(JSON.stringify({ ...report, secondary: [row] }), routes);
+  expect(parseBrowserProbe(JSON.stringify(report), routes)).toBeNull();
+  expect(check({ ...layouts[0], route: "/other" })).toBeNull();
+  expect(check({ ...layouts[0], route: routes[0], hasContent: false })?.clean).toBe(false);
+  expect(check({ ...layouts[0], route: routes[0] })?.clean).toBe(true);
+});
+
+it("identifies malformed SVG attributes even without a runtime exception", () => {
+  expect(parseBrowserProbe(JSON.stringify({ ...report, invalidSvg: ["circle.r"] }))?.clean).toBe(false);
+});

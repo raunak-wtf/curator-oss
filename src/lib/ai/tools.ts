@@ -169,7 +169,7 @@ export const agentTools = [
     type: "function" as const,
     function: {
       name: "search_files",
-      description: "Search source text across the project with line numbers and optional regex, filename glob, and case matching.",
+      description: "Search source text across the project with line numbers. Set directory to a folder or a single file. Set regex=true for alternatives separated by |.",
       parameters: {
         type: "object",
         properties: {
@@ -935,8 +935,8 @@ export async function executeAgentTool(
     const flags = ["-R", "-I", "-n", input.regex ? "-E" : "-F", input.caseSensitive ? "" : "-i"].filter(Boolean).join(" ");
     const include = input.fileGlob ? `--include=${shellQuote(input.fileGlob)}` : "";
     const response = await sandbox.process.executeCommand(
-      `grep ${flags} ${include} --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=.git --exclude='.env*' -- ${shellQuote(input.query)} . | head -n ${input.maxResults}`,
-      remotePath(root, directory),
+        `grep -H ${flags} ${include} --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=.git --exclude='.env*' -- ${shellQuote(input.query)} ${shellQuote(directory || ".")} | head -n ${input.maxResults}`,
+        root,
       undefined,
       45,
     );
@@ -1131,17 +1131,23 @@ export async function executeAgentTool(
       }
       results.push({
         route,
+        html,
         exitCode: response.exitCode,
         status,
         errorPage: html && hasPreviewErrorPage(response.result),
         response: response.result.slice(0, html && status === 200 ? 1800 : 4000),
       });
     }
+    const secondary = [...new Set(results.filter(r => r.route !== htmlRoute && r.status >= 200 && r.status < 400 &&
+      !r.errorPage && !/^\/(api|_next)(\/|$)/.test(r.route) && /^\/[\w/-]*$/.test(r.route) &&
+      (r.status >= 300 || r.html)).map(r => r.route))];
+    const budget = 28 + 3 * secondary.length;
     const probe = htmlRoute ? await sandbox.process.executeCommand(
-      "timeout 28s node -e " + shellQuote(browserProbe) + " " + shellQuote("http://127.0.0.1:" + input.port + htmlRoute),
-      root, undefined, 32,
+      "timeout " + budget + "s node -e " + shellQuote(browserProbe) + " " + shellQuote("http://127.0.0.1:" + input.port + htmlRoute) +
+        " " + shellQuote(JSON.stringify(secondary)),
+      root, undefined, budget + 4,
     ).catch(() => null) : null;
-    const report = probe?.exitCode === 0 ? parseBrowserProbe(probe.result) : null;
+    const report = probe?.exitCode === 0 ? parseBrowserProbe(probe.result, secondary) : null;
     const failedRoutes = results.filter(r => r.errorPage || r.exitCode !== 0 || r.status < 200 || r.status >= 400)
       .map(({ route, status, errorPage }) => ({ route, status, errorPage }));
     const browserState = failedRoutes.length || (report && !report.clean) ? "issues" : report ? "clean" : "unavailable";

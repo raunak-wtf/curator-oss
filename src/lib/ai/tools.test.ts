@@ -149,3 +149,21 @@ describe("Cloud Storage SigV4 compatibility checks", () => {
     expect(warnings).toEqual([]);
   });
 });
+
+it("searches a single source file from the project root", async () => {
+  const { executeAgentTool } = await import("./tools");
+  const calls: string[][] = [];
+  const sandbox = {
+    getWorkDir: async () => "/work",
+    process: { executeCommand: async (command: string, cwd: string) => {
+      calls.push([command, cwd]);
+      return { exitCode: 0, result: "src/components/travel.tsx:1:export function Trip()" };
+    } },
+  };
+  const result = await executeAgentTool({ mode: "code" } as Parameters<typeof executeAgentTool>[0],
+    sandbox as unknown as Parameters<typeof executeAgentTool>[1], "search_files",
+    { query: "Trip", directory: "src/components/travel.tsx" });
+  expect(calls[0][1]).toBe("/work/app");
+  expect(calls[0][0]).toContain("'src/components/travel.tsx'");
+  expect(result.output).toContain("Trip");
+});

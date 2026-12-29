@@ -76,3 +76,10 @@ it("returns failures to the agent and never treats HTTP alone as browser verific
   expect(await verifyFinish(["/"], async () => "Route failed", () => true)).toBe("Route failed");
   expect(await verifyFinish(["/"], async () => null, () => false)).toContain("unavailable");
 });
+
+it("honors a clean root build handoff without reusing a cached result", () => {
+  const input = { ...command, command: "rm -rf .next && npm run build" };
+  const finish = finishRequest({ ...batch, calls: [call("run_command", input)], savedWrites: 0 });
+  expect(finish?.summary).toBe(command.finish.summary);
+  expect(finish?.routes).toContain("/services");
+});
