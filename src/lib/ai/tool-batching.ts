@@ -17,6 +17,7 @@ const PARALLEL_READ_ONLY_TOOLS = new Set([
   "security_map_attack_surface",
   "security_static_scan",
   "security_audit_dependencies",
+  "security_scan_client",
   "security_trace_dataflow",
 ]);
 

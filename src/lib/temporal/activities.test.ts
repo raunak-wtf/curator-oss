@@ -55,6 +55,7 @@ describe("interrupted worker", () => {
     vi.stubEnv("COGNIX_SECRETS_KEY", Buffer.alloc(32, 5).toString("base64"));
     try {
       const state = { sandboxId: "box", nextTurn: 3, changedPaths: ["private.ts"],
+        builtRevision: "a".repeat(64), cloneReviews: 2, cloneError: 4.5, requiredRoutes: ["/", "/about"],
         totalPromptTokens: 700, messages: [{ role: "tool", tool_call_id: "t", content: "saved result" }] } as unknown as TurnCheckpoint;
       const record = { phase: "ready", attempt: 1, payload: sealTurn("run", state) };
       expect(record.payload).not.toContain("saved result");

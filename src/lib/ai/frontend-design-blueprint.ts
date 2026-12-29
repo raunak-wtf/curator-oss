@@ -27,6 +27,20 @@ export function classifyFrontendDesignWork(input: Omit<DesignRequest, "projectId
   return DEEP_TERMS.test(input.prompt) ? "deep" : "lightweight";
 }
 
+export function starterIntent(input: DesignRequest) {
+  if (!input.isNewProject || input.hasVisualReference || input.prompt.trim().split(/\s+/).length > 32 ||
+      classifyFrontendDesignWork(input) === "none") return "";
+  const publicPage = /\b(landing|portfolio|homepage|marketing|brochure)\b/i.test(input.prompt);
+  const utility = /\b(timer|tracker|calculator|planner|editor|dashboard|converter|app|tool)\b/i.test(input.prompt);
+  return [
+    "Short brief: infer the smallest useful outcome. Keep the first implementation focused and test it before adding polish.",
+    publicPage ? "Start with the actual offer or work. Make the primary link reach its destination on desktop and mobile."
+      : utility ? "Open directly on the working tool. Check a realistic input, the resulting state change and how to reset or undo it."
+      : "Choose the entry screen that best serves the stated goal. Do not add a marketing page to an operational product.",
+    "Use the existing scaffold. Inspect only missing context, then write a runnable first version in a single batch. Avoid optional services.",
+  ].join(" ");
+}
+
 export function createFrontendDesignBlueprint(input: DesignRequest) {
   const depth = classifyFrontendDesignWork(input);
   if (depth === "none") return null;

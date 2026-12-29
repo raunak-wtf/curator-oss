@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 
 export const tasteSkill = `### Taste Skill
 Follow the brief, supplied references and existing design system in that order. Preserve unrelated surfaces on edits. For new work silently compare several viable compositions using the actual content, available assets and primary action. Choose the strongest fit. Lead with the work, product or story on public pages. Open tools directly on a useful task with realistic data and visible controls. Use specific copy and credible assets. Never invent endorsements or metrics.
-Adapt density and reading order to mobile, tablet and desktop. Make interactions real, including keyboard focus, loading, empty and error states where relevant.`;
+Adapt density and reading order to mobile, tablet and desktop. Make interactions real, including keyboard focus, loading, empty and error states where relevant.
+Design motion around cause and effect. Keep initial content visible, preserve focus and scroll position, make transitions interruptible and use transform or opacity without layout jumps. Use short press feedback and slower spatial transitions only where they clarify navigation. Honor reduced motion and touch input. Check the narrowest layout with long content and the primary action in progress.`;
 
 export const tasteGuide = `Identify the strongest available material first. A collection can lead with the collection itself. A complex tool can expose its main operation and result together. If an image is unavailable, compose around actual text or working UI instead of a placeholder. Keep the primary action easy to locate.
 Vary scale, grouping and whitespace with the importance of each item. Use alignment and proximity before adding panels. Pair controls with their targets. Use a consistent icon family. At narrow widths decide what remains visible, what moves closer to the thumb and what can collapse.
@@ -42,5 +43,5 @@ export function tasteDirection(projectId: string) {
     "address a practical question the visitor has",
     "use a concise descriptive title",
   ]);
-  return `Explore ${composition}. Derive color from ${palette} and typography from ${type}. For this fresh project, use a ${tone} foundation. Anchor a prominent surface or primary element near CSS HSL hue ${hue} degrees. Choose saturation, lightness and supporting colors for the subject and contrast. Avoid the obvious industry palette. In the opening, ${voice} instead of a generic two-part slogan. Make the selected composition visible in the actual layout. Override these choices for explicit preferences, brand assets, existing styles or accessibility.`;
+  return `Explore ${composition}. Derive color from ${palette} and typography from ${type}. For this fresh project, consider a ${tone} foundation and CSS HSL hue ${hue} degrees as one candidate. Compare it with a direction drawn from the subject and discard any suggestion that conflicts with the audience, assets, usability or brief. For public pages, ${voice}. For utilities, lead with the core interaction and its result. Preserve explicit preferences, brand assets, existing styles and accessibility.`;
 }

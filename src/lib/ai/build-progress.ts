@@ -1,3 +1,7 @@
+export function canSalvageBuild(status: number | null, timedBuild: boolean, changed: number) {
+  return timedBuild && changed > 0 && status !== null && (status === 429 || (status >= 500 && status < 600));
+}
+
 /** One bounded repair window. Persist its use so worker restarts never reset it. */
 export function repairTurns(used: boolean, elapsed: number, progress: number, stop: number) {
   return !used && progress > 0 && elapsed - progress <= 60_000 && stop - elapsed >= 15_000 ? 4 : 0;

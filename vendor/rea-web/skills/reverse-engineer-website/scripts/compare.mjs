@@ -115,7 +115,9 @@ if (values.crop) {
 }
 
 const tiles = [];
-let mismatchedTotal = 0;
+// Sample flat color changes on a sparse grid. Never omit them from either score.
+const shifts = new Map();
+let mismatchedTotal = 0, strictTotal = 0;
 for (let y = 0, index = 1; y < height; y += tileHeight, index += 1) {
   const bandHeight = Math.min(tileHeight, height - y);
   const [left, right] = await Promise.all([readBand(reference, y, bandHeight), readBand(build, y, bandHeight)]);
@@ -127,6 +129,21 @@ for (let y = 0, index = 1; y < height; y += tileHeight, index += 1) {
     diffColor: [255, 0, 80],
   });
   mismatchedTotal += mismatched;
+  let strict = 0;
+  for (let i = 0; i < left.length; i += 4) {
+    if (left.readUInt32LE(i) === right.readUInt32LE(i)) continue;
+    strict++;
+    const x = (i / 4) % width, row = y + Math.floor(i / 4 / width);
+    if (x % 8 || row % 8) continue;
+    const expected = left.toString('hex', i, i + 4), actual = right.toString('hex', i, i + 4);
+    const key = expected + actual;
+    if (!shifts.has(key)) {
+      if (shifts.size >= 1024) continue;
+      shifts.set(key, { expected, actual, x, y: row, hits: 0 });
+    }
+    shifts.get(key).hits++;
+  }
+  strictTotal += strict;
 
   const name = `tile-${String(index).padStart(2, '0')}`;
   const range = `y ${y}-${y + bandHeight}`;
@@ -141,7 +158,8 @@ for (let y = 0, index = 1; y < height; y += tileHeight, index += 1) {
     index,
     y,
     height: bandHeight,
-    mismatchPercent: Number(((mismatched / (width * bandHeight)) * 100).toFixed(2)),
+    mismatchPercent: mismatched * 100 / (width * bandHeight),
+    strictMismatchPercent: strict * 100 / (width * bandHeight),
     sideBySide: `${name}.png`,
     diff: `${name}-diff.png`,
   });
@@ -182,9 +200,9 @@ await sharp({
 
 await rm(normalized, { force: true });
 
-const overall = Number(((mismatchedTotal / (width * height)) * 100).toFixed(2));
-const worstFirst = [...tiles].sort((a, b) => b.mismatchPercent - a.mismatchPercent);
-const firstDivergence = tiles.find((tile) => tile.mismatchPercent >= 1) ?? null;
+const overall = mismatchedTotal * 100 / (width * height);
+const worstFirst = [...tiles].sort((a, b) => b.mismatchPercent - a.mismatchPercent || b.strictMismatchPercent - a.strictMismatchPercent);
+const firstDivergence = tiles.find((tile) => tile.strictMismatchPercent > 0.01) ?? null;
 const report = {
   comparedAt: new Date().toISOString(),
   reference: { file: reference.file, width: reference.width, height: reference.height },
@@ -198,6 +216,9 @@ const report = {
   heightDeltaPx: build.height - reference.height,
   threshold,
   overallMismatchPercent: overall,
+  strictMismatchPixels: strictTotal,
+  strictMismatchPercent: strictTotal * 100 / (width * height),
+  colorShifts: [...shifts.values()].filter(s => s.hits >= 4).sort((a, b) => b.hits - a.hits).slice(0, 4),
   firstDivergingTile: firstDivergence?.index ?? null,
   overview: 'overview.png',
   tiles,

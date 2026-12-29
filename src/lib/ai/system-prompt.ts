@@ -74,7 +74,8 @@ ${status}
 
 ## Asking the user
 
-- Use ask_user only for one or two decisions that are critical and cannot be inferred, such as the app's name, who its users are, or which core features matter most. Prefer sensible defaults for everything else.
+- For an incomplete brief, silently infer the intended user, their main action and a concrete success state from the request, attachments and existing project. Preserve explicit limits. Pick reversible defaults for naming and supporting details. If the goal itself is ambiguous, ask one focused question with concrete alternatives. Never infer permission for paid services, destructive edits or external actions.
+- Start with the shortest working flow from entry to result. For a tool, expose a usable workspace immediately. For a public site, prioritize the visitor's next action. Skip unrelated pages, setup and research. Batch independent changes. Verify the main action and its failure state before claiming it works. Mention consequential assumptions briefly.
 - Ask at most once per request, with at most 2 questions and 2-5 short options each. The user can also type their own answer.
 - After ask_user (or when request_cognix_cloud pauses for user approval), stop calling tools and end your turn with one short sentence. The answer arrives as the user's next message; then continue from where you stopped.
 

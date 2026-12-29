@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { launchBrowser } from './lib/browser.mjs';
 import { fail, parseHttpUrl, parseSize } from './lib/common.mjs';
 import { contactSheet } from './lib/image.mjs';
+import { surfaceMotion } from './lib/surface-motion.mjs';
 
 const HELP = `Usage: node probe.mjs <url> [options]
 
@@ -74,6 +75,8 @@ function installProbe() {
   const INTERACTIVE = 'a[href], button, [role="button"], [role="tab"], summary, input[type="submit"], input[type="button"], [class*="card" i], [class*="btn" i]';
   const nodes = [];
   const styleMutations = new Map();
+  const tracks = new Map();
+  let samplingScroll = false;
   const round = (value) => Math.round(value * 10) / 10;
 
   new MutationObserver((records) => {
@@ -81,6 +84,18 @@ function installProbe() {
       const style = record.target.getAttribute('style') || '';
       if (/transform|opacity|clip-path|translate|scale|rotate/.test(style)) {
         styleMutations.set(record.target, (styleMutations.get(record.target) || 0) + 1);
+        if (samplingScroll && (tracks.has(record.target) || tracks.size < 16)) {
+          const frames = tracks.get(record.target) ?? new Map();
+          const y = Math.round(window.scrollY);
+          if (frames.size < 8 || frames.has(y)) {
+            const frame = { y };
+            for (const key of ['transform', 'opacity', 'translate', 'scale', 'rotate', 'clipPath']) {
+              if (record.target.style?.[key]) frame[key] = record.target.style[key].slice(0, 120);
+            }
+            frames.set(y, frame);
+            tracks.set(record.target, frames);
+          }
+        }
       }
     }
   }).observe(document, { attributes: true, attributeFilter: ['style'], subtree: true });
@@ -225,6 +240,24 @@ function installProbe() {
         };
       })
       .filter(Boolean);
+  }
+
+  // Filmstrip screenshots can miss fast entrances that finish before frame one.
+  const earlyEffects = new Map();
+  let sampledStarts = 0;
+  function recordStart(event) {
+    if (earlyEffects.size >= 64 || sampledStarts++ >= 32) return;
+    for (const effect of animations()) {
+      if (effect.name === (event.animationName || event.propertyName)) earlyEffects.set(effect.key, effect);
+      if (earlyEffects.size >= 64) break;
+    }
+  }
+  document.addEventListener('animationstart', recordStart, true);
+  document.addEventListener('transitionrun', recordStart, true);
+  function finishEntrances() {
+    document.removeEventListener('animationstart', recordStart, true);
+    document.removeEventListener('transitionrun', recordStart, true);
+    return [...earlyEffects.values()];
   }
 
   function scriptDriven(minimum) {
@@ -486,6 +519,13 @@ function installProbe() {
   }
 
   window.__rea = {
+    startTracking: () => { samplingScroll = true; },
+    stopTracking: () => {
+      samplingScroll = false;
+      return [...tracks].filter(([, frames]) => frames.size > 1)
+        .map(([element, frames]) => ({ target: describe(element), frames: [...frames.values()] }));
+    },
+    finishEntrances,
     animations,
     scriptDriven,
     scriptWrites: () => [...styleMutations.values()].reduce((sum, count) => sum + count, 0),
@@ -497,6 +537,7 @@ function installProbe() {
     signature,
     widgets,
     node: (index) => nodes[index],
+    regionSelector: (index) => selectorOf(nodes[index]),
     styles: (indexes) => indexes.map((index) => styleOf(nodes[index])),
     attribute: (index, name) => nodes[index].getAttribute(name),
     isOpen: (index) => {
@@ -614,6 +655,7 @@ try {
   await page.waitForLoadState('load', { timeout: 30000 }).catch(() => {});
   await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
   report.finalUrl = page.url();
+  for (const effect of await inPage(() => window.__rea.finishEntrances())) onLoad.set(effect.key, effect);
   console.log(`${onLoad.size} animation(s)`);
   await saveSheet('load-filmstrip', frames, { columns: 3, cellWidth: 480 });
 
@@ -629,6 +671,23 @@ try {
     (animation) => animation.iterations === 'infinite',
   );
 
+  // Capture resting boxes before scrolling or interacting. No text, selectors or markup.
+  report.layout = await inPage(() => {
+    const boxes = [];
+    for (const el of Array.from(document.querySelectorAll('body,header,nav,main,h1,h2,p,button,canvas,img,video')).slice(0, 100)) {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      if (width < 1 || height < 1 || y >= innerHeight || y + height <= 0) continue;
+      const s = getComputedStyle(el);
+      if (s.visibility === 'hidden') continue;
+      boxes.push({ tag: el.localName, x, y, width, height, background: s.backgroundColor,
+        ...(!['canvas','video','img'].includes(el.localName) && { color: s.color, font: s.fontFamily,
+          size: s.fontSize, weight: s.fontWeight, line: s.lineHeight, spacing: s.letterSpacing }),
+        ...(el.localName === 'canvas' && { bufferWidth: el.width, bufferHeight: el.height }) });
+      if (boxes.length === 12) break;
+    }
+    return boxes;
+  });
+
   // --- Scroll: reveals, sticky bars, and script-driven motion ----------------------------------
   process.stdout.write('- scrolling through the page ... ');
   const seen = new Set([...onLoad.keys(), ...settled.map((animation) => animation.key)]);
@@ -639,6 +698,7 @@ try {
   const scrollTriggered = [];
   const revealFrames = [];
   let barsChecked = false;
+  await inPage(() => window.__rea.startTracking());
   for (let y = step, steps = 0; y < pageHeight - 1 && steps < 60; y += step, steps += 1) {
     await inPage((top) => window.scrollTo({ top, behavior: 'instant' }), y);
     await pause(90);
@@ -665,6 +725,7 @@ try {
       }));
     }
   }
+  report.scrollTracks = await inPage(() => window.__rea.stopTracking());
   report.stickyBars ??= bars.map((bar) => ({ target: bar.target, changesOnScroll: {} }));
   report.scrollTriggered = scrollTriggered;
   report.scriptDriven = await inPage(() => window.__rea.scriptDriven(6));
@@ -721,7 +782,11 @@ try {
     if (pressTested < 12 && ['a', 'button'].includes(candidate.tag)) {
       pressTested += 1;
       await page.mouse.down();
-      await pause(160);
+      await pause(35);
+      entry.pressTransitions = (await inPage(() => window.__rea.animations()))
+        .filter((effect) => effect.target?.selector === candidate.selector)
+        .slice(0, 6);
+      await pause(125);
       const pressed = await inPage((index) => window.__rea.snap(index), candidate.index);
       // Releasing away from the element shows the pressed style without triggering a click.
       await page.mouse.move(1, 1);
@@ -802,8 +867,10 @@ try {
     item.clickError = await click(item.index);
     await pause(80);
     const started = await inPage(() => window.__rea.animations());
+    const region = await inPage((index) => window.__rea.regionSelector(index), item.regionIndex);
     item.openTransitions = started
-      .filter((animation) => !idle.includes(animation.key))
+      .filter((animation) => !idle.includes(animation.key) &&
+        (animation.target?.selector === region || animation.target?.selector?.startsWith(region + ' > ')))
       .slice(0, 6)
       .map(({ key, keyframes, target, ...rest }) => rest);
     await pause(520);
@@ -848,6 +915,7 @@ try {
     }
   }
   report.widgets = widgets;
+  report.surfaces = leftPage() ? null : await surfaceMotion(page, saveSheet).catch(() => null);
   console.log(
     `${widgets.tablists.length} tab set(s), ${widgets.disclosures.length} accordion item(s), ${widgets.carousels.length} carousel(s), ${widgets.videos.length} video(s)`,
   );

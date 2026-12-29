@@ -17,6 +17,9 @@ export type TurnCheckpoint = {
   providerWaitMs?: number;
   managedStarter?: boolean;
   cloneReviews?: number;
+  cloneError?: number;
+  cloneBehaviorErrors?: number;
+  builtRevision?: string;
   cloneTarget?: string | null;
   /** clone_website screenshots that must follow the pending calls' results when the turn resumes. */
   cloneEvidence?: ChatCompletionContentPart[];

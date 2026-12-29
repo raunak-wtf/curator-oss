@@ -1,7 +1,14 @@
 import { expect, it } from "vitest";
-import { createFrontendDesignBlueprint, renderFrontendDesignBlueprint } from "./frontend-design-blueprint";
+import { createFrontendDesignBlueprint, renderFrontendDesignBlueprint, starterIntent } from "./frontend-design-blueprint";
 
 const request = { prompt: "Build a finance dashboard", projectId: "a", isNewProject: true };
+it("distinguishes a short utility brief from a public page without overriding existing work", () => {
+  expect(starterIntent({ ...request, prompt: "pomodoro timer pls" })).toContain("working tool");
+  expect(starterIntent({ ...request, prompt: "timer app landing page" })).toContain("primary link");
+  expect(starterIntent({ ...request, isNewProject: false })).toBe("");
+  expect(starterIntent({ ...request, hasVisualReference: true })).toBe("");
+  expect(starterIntent({ ...request, prompt: "fix my webhook" })).toBe("");
+});
 const direction = (changes: Partial<typeof request> & { hasVisualReference?: boolean }) =>
   renderFrontendDesignBlueprint(createFrontendDesignBlueprint({ ...request, ...changes }));
 

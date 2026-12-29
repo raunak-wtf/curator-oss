@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { approvedCloudPrompt } from "../agent-questions";
 import { resolveAdaptiveTurnBudget } from "./loop-guard";
-import { capBuildStale, capRecovery, cloneBudget, starterBuildWindow, repairTurns, stoppedRunComplete, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
+import { canSalvageBuild, capBuildStale, capRecovery, cloneBudget, starterBuildWindow, repairTurns, stoppedRunComplete, verificationFailure, buildDeadline, inspectionAdvice, isInspection, outputLimitAdvice, reusableBuild, streamPolicy, unsupportedStreamOptions } from "./build-progress";
 import { streamModelTurnWithRetry } from "./model-stream";
 
 describe("bounded progress and recovery", () => {
@@ -147,4 +147,10 @@ describe("build completion gates", () => {
     }
     expect(verificationFailure(true, true, "clean")).toBeNull();
   });
+});
+it("only salvages saved build edits on transient provider failures", () => {
+  for (const status of [429, 502, 503]) expect(canSalvageBuild(status, true, 1)).toBe(true);
+  for (const status of [401, 403, null]) expect(canSalvageBuild(status, true, 1)).toBe(false);
+  expect(canSalvageBuild(503, false, 2)).toBe(false);
+  expect(canSalvageBuild(503, true, 0)).toBe(false);
 });

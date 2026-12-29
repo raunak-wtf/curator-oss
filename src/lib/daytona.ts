@@ -1,6 +1,8 @@
 import { readFile, readdir } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import { scriptDir, vendorRoot } from "./ai/website-clone";
+import { motionComparison, motionSheet } from "./ai/clone-review";
+import { behaviorDiff, coverageLimits, evidenceBudget, motionSamples } from "./ai/clone-motion";
 import { importCheckScript, parseMissingImports } from "./ai/import-check";
 import { browserProbe, parseBrowserProbe } from "./ai/browser-probe";
 import { projectAuthOrigins } from "./project-auth-origins";
@@ -1464,11 +1466,14 @@ export async function stageCloneTools(
     ...["desktop", "mobile"].map(view => "node " + scriptDir + "/slice.mjs .rea/reference/" + view + ".png"),
   ].join(" && "), cwd, undefined, 90);
   if (setup.exitCode) throw new Error("REA-Web tool setup failed. Check sandbox storage and npm access and retry.");
-  const result = await sandbox.process.executeCommand(browserEnv +
-    "timeout 40s node " + scriptDir + "/probe.mjs " + shellQuote(url.href) +
-    " --max-hover 10 --out .rea/motion/reference > probe.log 2>&1 && head -c 2200 .rea/motion/reference/summary.md",
-    cwd, { REA_PIN: "MAP " + url.hostname + " " + address + ", MAP * ~NOTFOUND" }, 45).catch(() => null);
-  return result?.exitCode === 0 ? result.result : "";
+  const probes = await probeViews(sandbox, cwd, directory, { url, address });
+  if (!probes.some(p => p.samples)) return null;
+  return Promise.all(probes.map(async ({ view, samples, limits }) => ({
+    view, limits, samples: samples ? evidenceBudget(samples, view === "desktop" ? 5200 : 3200) : "unavailable",
+    sheet: samples?.some(s => s.kind === "surface")
+      ? await cloneImage(sandbox, directory + "/.rea/motion/reference" + (view === "mobile" ? "-mobile" : "") + "/surface-motion.png", 1_500_000)
+      : null,
+  })));
 }
 
 export async function cleanCloneWorkspace(sandbox: Sandbox, root: string, directory: string) {
@@ -1477,6 +1482,38 @@ export async function cleanCloneWorkspace(sandbox: Sandbox, root: string, direct
 }
 
 const browserEnv = 'export REA_BROWSER="$(find /opt/curator-browser -type f -name chrome-headless-shell -print -quit 2>/dev/null)"; ';
+
+async function readMotion(sandbox: Sandbox, file: string) {
+  try {
+    if ((await sandbox.fs.getFileDetails(file)).size > 2_000_000) return null;
+    const data = await sandbox.fs.downloadFile(file);
+    if (data.length > 2_000_000) return null;
+    const report = JSON.parse(data.toString());
+    return { samples: motionSamples(report), limits: coverageLimits(report) };
+  } catch { return null; }
+}
+
+async function probeViews(sandbox: Sandbox, cwd: string, directory: string, source?: { url: URL; address: string }) {
+  return Promise.all((["desktop", "mobile"] as const).map(async view => {
+    const suffix = view === "mobile" ? "-mobile" : "";
+    const out = ".rea/motion/" + (source ? "reference" : "build") + suffix;
+    const reference = ".rea/motion/reference" + suffix + "/report.json";
+    const command = browserEnv + "timeout 60s node " + scriptDir + "/probe.mjs " +
+      (source ? shellQuote(source.url.href) : "http://127.0.0.1:3000") +
+      " --viewport " + (suffix ? "390x844" : "1440x900") + " --max-hover 10 --out " + out +
+      (source ? "" : " --against " + reference);
+    const result = await sandbox.process.executeCommand(command, cwd, source ? {
+      REA_PIN: "MAP " + source.url.hostname + " " + source.address + ", MAP * ~NOTFOUND",
+    } : undefined, 65).catch(() => null);
+    const report = result?.exitCode === 0 ? await readMotion(sandbox, directory + "/" + out + "/report.json") : null;
+    const samples = report?.samples ?? null;
+    const baseline = !source && samples ? await readMotion(sandbox, directory + "/" + reference) : null;
+    const differences = baseline?.samples && samples ? behaviorDiff(baseline.samples, samples) : null;
+    const limits = [...new Set([...(baseline?.limits ?? []), ...(report?.limits ?? [])])];
+    const counts = !source && result?.exitCode === 0 ? motionComparison(result.result) : null;
+    return { view, samples, differences, counts, limits };
+  }));
+}
 
 export async function compareClone(sandbox: Sandbox, root: string, directory: string) {
   const cwd = path.posix.join(path.posix.dirname(root), directory);
@@ -1487,27 +1524,71 @@ export async function compareClone(sandbox: Sandbox, root: string, directory: st
   ].join(" && ");
   const result = await sandbox.process.executeCommand(browserEnv + cmd, cwd, undefined, 80);
   if (result.exitCode) return null;
-  const scores = [...result.result.matchAll(/Overall mismatch: ([\d.]+)%/g)].map(m => Number(m[1]));
+  const scores = [...result.result.matchAll(/Overall mismatch: ([\d.e+-]+)%/g)].map(m => Number(m[1]));
   if (scores.length !== 2 || scores.some(n => !(n >= 0 && n <= 100))) return null;
-  const motion = await sandbox.process.executeCommand(browserEnv +
-    "timeout 35s node " + scriptDir + "/probe.mjs http://127.0.0.1:3000 --max-hover 10 --out .rea/motion/build --against .rea/motion/reference/report.json",
-    cwd, undefined, 40).catch(() => null);
-  return { scores, motion: motion?.exitCode === 0 };
+  const probes = await probeViews(sandbox, cwd, directory);
+  const unverified = probes.flatMap(p => !p.differences ? [p.view] :
+    p.limits.length ? [p.view + " (" + p.limits.join(", ") + ")"] : []);
+  const gaps = probes.every(p => !p.differences && !p.counts) ? null : probes.flatMap(p => [
+    ...[...new Set(p.differences?.map(d => d.kind))].map(kind => kind + " differs (" + p.view + ")"),
+    ...(p.counts ?? []).map(count => count + " (" + p.view + ")"),
+  ]);
+  const behavior = probes.map(p => ({ view: p.view, differences: p.differences && evidenceBudget(p.differences, 3000) }));
+  const layout = await Promise.all(["desktop", "mobile"].map(async view => {
+    const file = directory + "/.rea/compare/" + view + "/report.json";
+    try {
+      if ((await sandbox.fs.getFileDetails(file)).size > 256_000) return null;
+      const { heightDeltaPx, firstDivergingTile, worstTiles, strictMismatchPercent, colorShifts } =
+        JSON.parse((await sandbox.fs.downloadFile(file)).toString());
+      if (!Number.isSafeInteger(heightDeltaPx)) return null;
+      const tiles = [...new Set<number>([firstDivergingTile, worstTiles?.[0]])]
+        .filter(tile => Number.isSafeInteger(tile) && tile > 0 && tile <= 100);
+      const strict = Number.isFinite(strictMismatchPercent) && strictMismatchPercent >= 0 && strictMismatchPercent <= 100
+        ? Number(strictMismatchPercent) : null;
+      const shifts = Array.isArray(colorShifts) ? colorShifts.slice(0, 4).flatMap(item =>
+        typeof item?.expected === "string" && /^[a-f0-9]{8}$/.test(item.expected) &&
+        typeof item.actual === "string" && /^[a-f0-9]{8}$/.test(item.actual) &&
+        Number.isSafeInteger(item.x) && Number.isSafeInteger(item.y)
+          ? [{ x: item.x, y: item.y, expected: item.expected, actual: item.actual }] : []) : [];
+      return { view, heightDeltaPx, tiles, strict, shifts };
+    } catch { return null; }
+  }));
+  const behaviorErrors = unverified.length ? undefined : probes.reduce((sum, p) => sum + (p.differences?.length ?? 0), 0);
+  return { scores, gaps, layout, behavior, unverified, behaviorErrors };
 }
 
-export async function cloneComparisonImages(sandbox: Sandbox, directory: string) {
-  const images = [];
-  for (const view of ["desktop", "mobile"]) {
+async function cloneImage(sandbox: Sandbox, file: string, limit: number) {
+  const info = await sandbox.fs.getFileDetails(file).catch(() => null);
+  if (!info || info.size > limit) return null;
+  const data = await sandbox.fs.downloadFile(file).catch(() => null);
+  return data && data.length <= limit && data.subarray(0, 8).toString("hex") === "89504e470d0a1a0a" ? data : null;
+}
+
+export async function cloneComparisonImages(sandbox: Sandbox, directory: string,
+  { layout, gaps }: NonNullable<Awaited<ReturnType<typeof compareClone>>>) {
+  const images: { label: string; data: Buffer }[] = [];
+  let remaining = 6_000_000;
+  async function add(file: string, label: string) {
+    const data = await cloneImage(sandbox, file, Math.min(remaining, 4_000_000));
+    if (!data) return;
+    remaining -= data.length;
+    images.push({ label, data });
+  }
+  for (const item of layout) {
+    if (!item) continue;
+    const { view, tiles } = item;
     const prefix = directory + "/.rea/compare/" + view;
-    const report = JSON.parse((await sandbox.fs.downloadFile(prefix + "/report.json")).toString());
-    const tile = report.worstTiles?.[0];
-    if (!Number.isSafeInteger(tile) || tile < 1 || tile > 100) continue;
-    const file = prefix + "/tile-" + String(tile).padStart(2, "0") + ".png";
-    const info = await sandbox.fs.getFileDetails(file);
-    if (info.size > 4_000_000) continue;
-    const data = await sandbox.fs.downloadFile(file);
-    if (data.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") continue;
-    images.push({ view, tile, data });
+    for (const tile of tiles) {
+      const file = prefix + "/tile-" + String(tile).padStart(2, "0") + ".png";
+      await add(file, view + " tile " + tile + ". Reference left, implementation right.");
+    }
+  }
+  const sheet = motionSheet(gaps);
+  if (sheet) {
+    for (const side of ["reference", "build"]) {
+      const suffix = gaps?.[0]?.endsWith("(mobile)") ? "-mobile" : "";
+      await add(directory + "/.rea/motion/" + side + suffix + "/" + sheet + ".png", side + suffix + " interaction sheet " + sheet);
+    }
   }
   return images;
 }

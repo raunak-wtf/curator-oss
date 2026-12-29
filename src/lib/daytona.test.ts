@@ -1,6 +1,7 @@
 import type { Sandbox } from "@daytona/sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
+  cloneComparisonImages, compareClone,
   wakeSandbox, ensurePreviewUrl,
   buildDevServerCommand,
   clonePublishedDependenciesCommand,
@@ -12,6 +13,31 @@ import {
   publishedBuildLimitsSource,
   publishedProxyHeaders,
 } from "./daytona";
+
+it("pairs first and worst REA-Web tiles and keeps usable evidence when one file is missing", async () => {
+  const sandbox = sandboxReturning("Overall mismatch: 4%\nOverall mismatch: 8%");
+  const fs = {
+    getFileDetails: vi.fn(async () => ({ size: 200 })),
+    downloadFile: vi.fn(async (path: string) => {
+      if (path.endsWith("report.json")) return Buffer.from(JSON.stringify({
+        heightDeltaPx: -50, firstDivergingTile: 1, worstTiles: [3], strictMismatchPercent: 9.00012,
+        colorShifts: [{ x: 0, y: 10, expected: "000000ff", actual: "ffffffff", extra: "ignore" },
+          { x: 1, y: 1, expected: "bad", actual: "ffffffff" }],
+      }));
+      if (path.endsWith("desktop/tile-03.png")) throw new Error("missing");
+      return Buffer.from("89504e470d0a1a0a", "hex");
+    }),
+  };
+  Object.assign(sandbox, { fs });
+  const result = await compareClone(sandbox, "/root/app", "fixture");
+  expect(result).toMatchObject({ scores: [4, 8], gaps: null });
+  expect(result?.layout[0]?.strict).toBe(9.00012);
+  expect(result?.layout[0]?.shifts).toEqual([{ x: 0, y: 10, expected: "000000ff", actual: "ffffffff" }]);
+  const images = await cloneComparisonImages(sandbox, "fixture", { ...result!, gaps: ["tabSetsWorking 0/1"] });
+  expect(images.map(image => image.label.split(".")[0])).toEqual([
+    "desktop tile 1", "mobile tile 1", "mobile tile 3", "reference interaction sheet tabs-1", "build interaction sheet tabs-1",
+  ]);
+});
 
 function sandboxReturning(result: string) {
   return {
