@@ -16,7 +16,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { PreviewAccessState } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -28,6 +28,8 @@ type PreviewSharePopoverProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenPublish: () => void;
+  /** Optional class override for the trigger button (e.g. matching top workbench toolbar controls). */
+  triggerClassName?: string;
 };
 
 function formatTimeRemaining(expiresAt: string | null): string | null {
@@ -74,8 +76,11 @@ export function PreviewSharePopover({
   open,
   onOpenChange,
   onOpenPublish,
+  triggerClassName,
 }: PreviewSharePopoverProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const [access, setAccess] = useState<PreviewAccessState | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -125,6 +130,24 @@ export function PreviewSharePopover({
     };
   }, [open, projectId]);
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    function updatePosition() {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const margin = 12;
+      const width = Math.min(360, window.innerWidth - margin * 2);
+      const top = Math.min(Math.max(margin, rect.bottom + 8), Math.max(margin, window.innerHeight - 220));
+      const left = Math.min(Math.max(margin, rect.right - width), Math.max(margin, window.innerWidth - width - margin));
+      const maxHeight = Math.max(200, window.innerHeight - top - margin);
+      setPopoverPos({ top, left, width, maxHeight });
+    }
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    return () => window.removeEventListener("resize", updatePosition);
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     function onPointerDown(event: PointerEvent) {
@@ -133,7 +156,10 @@ export function PreviewSharePopover({
       }
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onOpenChange(false);
+      if (event.key === "Escape") {
+        onOpenChange(false);
+        triggerRef.current?.focus();
+      }
     }
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -285,6 +311,7 @@ export function PreviewSharePopover({
   return (
     <div ref={containerRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         disabled={!previewUrl}
         onClick={() => onOpenChange(!open)}
@@ -293,7 +320,7 @@ export function PreviewSharePopover({
         aria-label="Share preview and manage access"
         title={previewUrl ? "Share preview & manage access" : "Build the app to share the preview"}
         className={cn(
-          "visual-edit-button gap-1.5 px-2.5",
+          triggerClassName ?? "visual-edit-button gap-1.5 px-2.5",
           open && "is-active",
           publicActive && !open && "border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400/50",
           !publicActive && shareCount > 0 && !open && "border-indigo-400/35 bg-indigo-500/10 text-indigo-200",
@@ -306,13 +333,13 @@ export function PreviewSharePopover({
         ) : (
           <Share2 className="size-3.5" aria-hidden="true" />
         )}
-        <span className="hidden sm:inline text-[11px] font-medium">Share</span>
+        <span className={triggerClassName ? "toolbar-control-label" : "hidden sm:inline text-[11px] font-medium"}>Share</span>
         {publicActive ? (
-          <span className="hidden md:inline rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-200 tabular-nums leading-none">
+          <span className="ml-1 hidden md:inline rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-200 tabular-nums leading-none">
             {compactBadge}
           </span>
         ) : shareCount > 0 ? (
-          <span className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[9.5px] font-semibold text-indigo-100 tabular-nums leading-none">
+          <span className="ml-1 rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[9.5px] font-semibold text-indigo-100 tabular-nums leading-none">
             {shareCount}
           </span>
         ) : null}
@@ -322,7 +349,13 @@ export function PreviewSharePopover({
         <div
           role="dialog"
           aria-label="Preview access and sharing"
-          className="absolute right-0 top-full z-50 mt-2 w-[360px] max-w-[calc(100vw-24px)] rounded-xl border border-white/[0.12] bg-[#1e1e1e] p-3.5 text-white shadow-2xl"
+          style={popoverPos ? {
+            top: popoverPos.top,
+            left: popoverPos.left,
+            width: popoverPos.width,
+            maxHeight: popoverPos.maxHeight,
+          } : undefined}
+          className="fixed right-3 top-14 z-50 w-[min(360px,calc(100vw-24px))] max-h-[calc(100dvh-76px)] overflow-y-auto overscroll-contain rounded-xl border border-white/[0.12] bg-[#1e1e1e] p-3.5 text-white shadow-2xl"
         >
           {/* Header */}
           <div className="flex items-start justify-between gap-2">
@@ -357,7 +390,7 @@ export function PreviewSharePopover({
               type="button"
               onClick={() => setSection("public")}
               className={cn(
-                "flex h-8 items-center justify-center gap-1.5 rounded-md font-medium transition-colors",
+                "flex h-8 items-center justify-center gap-1.5 rounded-md font-medium transition-colors [@media(pointer:coarse)]:h-11",
                 section === "public" ? "bg-white/[0.12] text-white" : "text-white/55 hover:text-white",
               )}
             >
@@ -368,7 +401,7 @@ export function PreviewSharePopover({
               type="button"
               onClick={() => setSection("private")}
               className={cn(
-                "flex h-8 items-center justify-center gap-1.5 rounded-md font-medium transition-colors",
+                "flex h-8 items-center justify-center gap-1.5 rounded-md font-medium transition-colors [@media(pointer:coarse)]:h-11",
                 section === "private" ? "bg-white/[0.12] text-white" : "text-white/55 hover:text-white",
               )}
             >
@@ -391,7 +424,7 @@ export function PreviewSharePopover({
               <button
                 type="button"
                 onClick={() => void loadAccess()}
-                className="inline-flex h-8 items-center rounded-md border border-red-400/35 px-3 text-[11.5px] font-medium text-red-100 hover:bg-red-500/20"
+                className="inline-flex h-8 items-center rounded-md border border-red-400/35 px-3 text-[11.5px] font-medium text-red-100 hover:bg-red-500/20 [@media(pointer:coarse)]:h-11"
               >
                 Retry
               </button>
@@ -450,12 +483,12 @@ export function PreviewSharePopover({
                       readOnly
                       value={previewUrl}
                       aria-label="Public preview URL"
-                      className="h-8 min-w-0 flex-1 rounded-md border border-white/10 bg-[#141414] px-2 font-mono text-[11px] text-white/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9f94ff]"
+                      className="h-8 min-w-0 flex-1 rounded-md border border-white/10 bg-[#141414] px-2 font-mono text-[11px] text-white/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9f94ff] [@media(pointer:coarse)]:h-11"
                     />
                     <button
                       type="button"
                       onClick={() => void copyText(previewUrl, "public", "Public preview link copied.")}
-                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-white px-2.5 text-[11px] font-semibold text-black hover:bg-white/90"
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-white px-2.5 text-[11px] font-semibold text-black hover:bg-white/90 [@media(pointer:coarse)]:h-11"
                     >
                       {copiedKey === "public" ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                       Copy
@@ -546,13 +579,13 @@ export function PreviewSharePopover({
                     onChange={(e) => setInviteEmail(e.target.value)}
                     placeholder="teammate@company.com"
                     aria-label="Recipient email address"
-                    className="h-8 min-w-0 flex-1 rounded-md border border-white/15 bg-[#121212] px-2.5 text-[12px] text-white placeholder:text-white/35 focus:border-white/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9f94ff]"
+                    className="h-8 min-w-0 flex-1 rounded-md border border-white/15 bg-[#121212] px-2.5 text-[12px] text-white placeholder:text-white/35 focus:border-white/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9f94ff] [@media(pointer:coarse)]:h-11"
                   />
                   <select
                     aria-label="Invite expiry"
                     value={inviteExpiryHours}
                     onChange={(e) => setInviteExpiryHours(e.target.value)}
-                    className="h-8 rounded-md border border-white/15 bg-[#121212] px-1.5 text-[11px] text-white/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9f94ff]"
+                    className="h-8 rounded-md border border-white/15 bg-[#121212] px-1.5 text-[11px] text-white/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9f94ff] [@media(pointer:coarse)]:h-11"
                   >
                     <option value="24">24h</option>
                     <option value="168">7d</option>
@@ -562,7 +595,7 @@ export function PreviewSharePopover({
                 <button
                   type="submit"
                   disabled={saving || !inviteEmail.trim()}
-                  className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-white text-[12px] font-semibold text-black transition-colors hover:bg-white/90 disabled:opacity-45"
+                  className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-white text-[12px] font-semibold text-black transition-colors hover:bg-white/90 disabled:opacity-45 [@media(pointer:coarse)]:h-11"
                 >
                   <MailPlus className="size-3.5" aria-hidden="true" />
                   {saving ? "Generating link…" : "Add email & copy /auth link"}
@@ -613,7 +646,7 @@ export function PreviewSharePopover({
                             <button
                               type="button"
                               onClick={() => void copyText(shareUrl, share.id, `Copied private link for ${share.email}`)}
-                              className="inline-flex h-8 items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-2 text-[10.5px] font-medium text-white/85 hover:bg-white/[0.1]"
+                              className="inline-flex h-8 items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-2 text-[10.5px] font-medium text-white/85 hover:bg-white/[0.1] [@media(pointer:coarse)]:h-11"
                               title="Copy /auth?key=… link"
                             >
                               {copiedKey === share.id ? <Check className="size-3 text-emerald-300" /> : <Copy className="size-3" />}
@@ -650,7 +683,7 @@ export function PreviewSharePopover({
                 onOpenChange(false);
                 onOpenPublish();
               }}
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-white/15 bg-white/[0.06] px-2.5 text-[11px] font-medium text-white hover:bg-white/[0.12]"
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-white/15 bg-white/[0.06] px-2.5 text-[11px] font-medium text-white hover:bg-white/[0.12] [@media(pointer:coarse)]:h-11"
             >
               <Rocket className="size-3" aria-hidden="true" />
               {isPublished ? "Manage" : "Publish"}

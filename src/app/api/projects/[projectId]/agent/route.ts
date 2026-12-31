@@ -11,11 +11,13 @@ import {
   getAttachment,
   getActiveAgentRunForProject,
   getAgentRun,
+  getLatestAgentRunEvent,
   getProject,
   getSkillsByNames,
   isDatabaseConfigured,
   listAgentRunEvents,
   listMessages,
+  releaseRunHold,
   refundReservedCredits,
   requestAgentRunCancellation,
   reserveUserAgentCredits,
@@ -44,11 +46,19 @@ type Context = { params: Promise<{ projectId: string }> };
 
 const TERMINAL_RUN_STATUSES = new Set<AgentRunStatus>(["completed", "failed", "cancelled"]);
 
+function alreadyRunning(runId?: string) {
+  return Response.json({
+    error: "A build is already running for this project. Wait for it to finish before sending another prompt.",
+    ...(runId ? { runId } : {}),
+  }, { status: 409 });
+}
+
 function durableAgentStream(request: Request, runId: string) {
   const encoder = new TextEncoder();
   const url = new URL(request.url);
-  let afterId = Math.max(0, Number.parseInt(url.searchParams.get("after") || "0", 10) || 0);
-  let stopped = false;
+  const cursor = Number(url.searchParams.get("after"));
+  let afterId = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
+  let stopped = request.signal.aborted;
   let lastHeartbeatAt = 0;
 
   const stream = new ReadableStream<Uint8Array>({
@@ -71,19 +81,44 @@ function durableAgentStream(request: Request, runId: string) {
         }
       };
       const pump = async () => {
+        let terminalRun: Awaited<ReturnType<typeof getAgentRun>> = null;
         try {
           while (!stopped) {
             const events = await listAgentRunEvents(runId, afterId, 200);
             for (const stored of events) {
               afterId = stored.id;
               enqueue({ ...stored.event, eventId: stored.id, runId });
+              if (stored.event.type === "done" || stored.event.type === "error") return;
             }
             if (events.length === 200) continue;
 
-            const run = await getAgentRun(runId);
-            if (!run || TERMINAL_RUN_STATUSES.has(run.status)) {
-              close();
+            if (terminalRun) {
+              // A reconnect at the terminal cursor must not replay the same event twice.
+              const latest = await getLatestAgentRunEvent(runId);
+              if (latest?.event.type === "done" || latest?.event.type === "error") {
+                if (latest.id > afterId) enqueue({ ...latest.event, eventId: latest.id, runId });
+              } else {
+                // Legacy rows and workflow startup failures can have no terminal event.
+                // A completed row alone cannot tell us if the build passed verification.
+                const message = terminalRun.status === "cancelled"
+                  ? "Build cancelled. Send another prompt to continue."
+                  : terminalRun.status === "failed"
+                    ? terminalRun.error || "The build stopped. Retry from the workspace."
+                    : "The build ended without a saved result. Refresh the project to check the latest changes.";
+                enqueue({ type: "error", message, runId });
+              }
               return;
+            }
+            const run = await getAgentRun(runId);
+            if (!run) {
+              enqueue({ type: "error", message: "This build is no longer available. Refresh the project.", runId });
+              return;
+            }
+            if (TERMINAL_RUN_STATUSES.has(run.status)) {
+              // The worker may have committed the last batch between the event and status reads.
+              // Drain once more from the cursor, including any full pages, before closing.
+              terminalRun = run;
+              continue;
             }
             if (Date.now() - lastHeartbeatAt >= 10_000) {
               lastHeartbeatAt = Date.now();
@@ -91,15 +126,17 @@ function durableAgentStream(request: Request, runId: string) {
             }
             await new Promise((resolve) => setTimeout(resolve, 750));
           }
-        } catch (error) {
-          enqueue({ type: "error", message: publicAgentError(error), runId });
+        } catch {
+          // A failed poll is not a failed build. EOF without a terminal event lets the
+          // browser reconnect from its cursor without exposing database errors.
+          if (!stopped) console.warn("agent.stream_read_interrupted", { runId, afterId });
+        } finally {
           close();
         }
       };
-      request.signal.addEventListener("abort", () => {
-        stopped = true;
-      }, { once: true });
-      void pump();
+      if (stopped) return controller.close();
+      request.signal.addEventListener("abort", close, { once: true });
+      void pump().finally(() => request.signal.removeEventListener("abort", close));
     },
     cancel() {
       stopped = true;
@@ -117,6 +154,8 @@ function durableAgentStream(request: Request, runId: string) {
 }
 
 export async function POST(request: Request, context: Context) {
+  let releaseLocalLock: (() => void) | undefined;
+  let localStreamStarted = false;
   try {
     const viewer = await requireViewer();
     const { projectId } = await context.params;
@@ -130,20 +169,6 @@ export async function POST(request: Request, context: Context) {
         { status: 503 },
       );
     }
-    const durableActiveRun = temporalEnabled
-      ? await getActiveAgentRunForProject(project.id, viewer.id)
-      : null;
-    const existingStartedAt = temporalEnabled ? null : activeProjectRuns.get(project.id);
-    if (durableActiveRun || (existingStartedAt && Date.now() - existingStartedAt < RUN_LOCK_MAX_AGE_MS)) {
-      return Response.json(
-        {
-          error: "A build is already running for this project. Wait for it to finish before sending another prompt.",
-          ...(durableActiveRun ? { runId: durableActiveRun.id } : {}),
-        },
-        { status: 409 },
-      );
-    }
-
     const body = z
       .object({
         prompt: z.string().trim().min(1).max(40_000),
@@ -160,6 +185,20 @@ export async function POST(request: Request, context: Context) {
       })
       .parse(await request.json());
 
+    if (temporalEnabled) {
+      const active = await getActiveAgentRunForProject(project.id, viewer.id);
+      if (active) return alreadyRunning(active.id);
+    } else {
+      // Claim synchronously before the first asynchronous billing operation.
+      const now = Date.now();
+      const previous = activeProjectRuns.get(project.id);
+      if (previous !== undefined && now - previous < RUN_LOCK_MAX_AGE_MS) return alreadyRunning();
+      activeProjectRuns.set(project.id, now);
+      releaseLocalLock = () => {
+        if (activeProjectRuns.get(project.id) === now) activeProjectRuns.delete(project.id);
+      };
+    }
+
     const desiredHoldHundredths = project.mode !== "security" && body.chatMode === "plan" ? 100 : 50;
     const reservation = await reserveUserAgentCredits(viewer, desiredHoldHundredths);
     if (!reservation.allowed) {
@@ -173,29 +212,28 @@ export async function POST(request: Request, context: Context) {
       );
     }
 
-    let reservedHundredths = reservation.reservedHundredths;
-    if (!temporalEnabled) activeProjectRuns.set(project.id, Date.now());
+    const reservedHundredths = reservation.reservedHundredths;
 
     let history: Message[];
     let skills;
     let resolvedAttachments: Attachment[];
-    let userMessage: Message;
+    let userMessage: Pick<Message, "content" | "metadata">;
     try {
-      history = await listMessages(project.id);
+      // Durable workers load history when they start.
+      history = temporalEnabled ? [] : await listMessages(project.id);
       skills = await getSkillsByNames(viewer.id, skillReferences(body.prompt).slice(0, SKILLS_PER_PROMPT));
       const requestedAttachmentIds = [...new Set(body.attachmentIds)];
       resolvedAttachments = (
         await Promise.all(requestedAttachmentIds.map((id) => getAttachment(id, viewer.id)))
       ).filter((attachment): attachment is Attachment => attachment?.projectId === project.id);
       if (resolvedAttachments.length !== requestedAttachmentIds.length) {
-        activeProjectRuns.delete(project.id);
         await refundReservedCredits(viewer.id, reservedHundredths).catch(() => undefined);
         return Response.json(
           { error: "One or more attachments are unavailable. Remove them, upload again, and resend the prompt." },
           { status: 400 },
         );
       }
-      userMessage = await createMessage(project.id, "user", body.prompt, {
+      const metadata = {
         attachmentIds: resolvedAttachments.map((item) => item.id),
         attachments: resolvedAttachments.map((item) => ({
           id: item.id,
@@ -205,24 +243,24 @@ export async function POST(request: Request, context: Context) {
         })),
         visualSelections: body.visualSelections,
         ...(project.mode !== "security" && body.chatMode === "plan" ? { chatMode: "plan" } : {}),
-      });
+      };
+      userMessage = { content: body.prompt, metadata };
+      if (!temporalEnabled) await createMessage(project.id, "user", body.prompt, metadata);
     } catch (prepError) {
-      if (!temporalEnabled) activeProjectRuns.delete(project.id);
       await refundReservedCredits(viewer.id, reservedHundredths).catch(() => undefined);
-      reservedHundredths = 0;
       throw prepError;
     }
 
     if (temporalEnabled) {
       const runId = crypto.randomUUID();
       const workflowId = `cognix-agent-${runId}`;
-      let durableRunCreated = false;
+      let durableRun;
       try {
-        await createAgentRun({
+        durableRun = await createAgentRun({
           id: runId,
           projectId: project.id,
           ownerId: viewer.id,
-          userMessageId: userMessage.id,
+          userMessage,
           temporalWorkflowId: workflowId,
           mode: project.mode === "security" ? "security" : body.chatMode === "plan" ? "plan" : "build",
           input: {
@@ -234,23 +272,30 @@ export async function POST(request: Request, context: Context) {
           },
           reservedCreditsHundredths: reservedHundredths,
         });
-        durableRunCreated = true;
+      } catch {
+        // A second tab/server can pass the preliminary check at the same instant.
+        // The store rolls back the losing prompt, so only its reservation needs releasing.
+        await refundReservedCredits(viewer.id, reservedHundredths);
+        const active = await getActiveAgentRunForProject(project.id, viewer.id);
+        if (active) return alreadyRunning(active.id);
+        return Response.json({ error: "Could not queue this build. Retry from the workspace." }, { status: 503 });
+      }
+      try {
         const temporalRun = await startAgentRunWorkflow({ runId, workflowId });
         // The Workflow has already started; a transient metadata write must not refund its hold
         // or mark it failed while the worker is actively processing it.
         await updateAgentRun(runId, { temporalRunId: temporalRun.runId }).catch(() => undefined);
         return durableAgentStream(request, runId);
-      } catch (startError) {
-        if (durableRunCreated) {
-          await updateAgentRun(runId, {
-            status: "failed",
-            completedAt: new Date().toISOString(),
-            error: publicAgentError(startError),
-          }).catch(() => undefined);
-        }
-        await refundReservedCredits(viewer.id, reservedHundredths).catch(() => undefined);
-        reservedHundredths = 0;
-        throw startError;
+      } catch {
+        // A lost Temporal start response must not fail/refund a run already claimed by a worker.
+        const message = "The build worker could not start. Retry from the workspace.";
+        const failed = await updateAgentRun(runId, {
+          status: "failed", completedAt: new Date().toISOString(), error: message,
+        }, 0);
+        if (!failed) return durableAgentStream(request, runId);
+        await releaseRunHold(durableRun);
+        await createMessage(project.id, "assistant", message, { error: true, agentRunId: runId });
+        return Response.json({ error: message }, { status: 503 });
       }
     }
 
@@ -259,6 +304,7 @@ export async function POST(request: Request, context: Context) {
     let heartbeat: ReturnType<typeof setInterval> | null = null;
     const stream = new ReadableStream({
       start(controller) {
+        localStreamStarted = true;
         const emit = (event: AgentEvent) => {
           if (!streamOpen) return;
           try {
@@ -295,7 +341,7 @@ export async function POST(request: Request, context: Context) {
             emit({ type: "error", message });
           })
           .finally(() => {
-            activeProjectRuns.delete(project.id);
+            releaseLocalLock?.();
             if (heartbeat) {
               clearInterval(heartbeat);
               heartbeat = null;
@@ -327,6 +373,8 @@ export async function POST(request: Request, context: Context) {
     });
   } catch (error) {
     return errorResponse(error);
+  } finally {
+    if (!localStreamStarted) releaseLocalLock?.();
   }
 }
 

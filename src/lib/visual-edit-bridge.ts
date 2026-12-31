@@ -23,12 +23,24 @@ const CLIENT_BRIDGE_SOURCE = String.raw`(function () {
   if (existing && typeof existing.destroy === "function") existing.destroy();
   if (window.parent === window) return;
 
+  function currentRoute() {
+    var path = window.location.pathname || "/";
+    try {
+      var params = new URLSearchParams(window.location.search || "");
+      params.delete("__cognix_preview_grant");
+      var query = params.toString();
+      return (path + (query ? "?" + query : "")).slice(0, 400);
+    } catch (_) {
+      return path.slice(0, 400);
+    }
+  }
+
   var state = {
     channelId: "",
     enabled: false,
     selections: [],
     hoverTarget: null,
-    route: window.location.pathname,
+    route: currentRoute(),
     frame: 0,
     cursor: document.documentElement.style.cursor || ""
   };
@@ -568,6 +580,18 @@ const CLIENT_BRIDGE_SOURCE = String.raw`(function () {
       return;
     }
     if (!state.channelId || data.channelId !== state.channelId) return;
+    if (data.type === "navigate" && typeof data.route === "string") {
+      var rawRoute = data.route.trim().slice(0, 500);
+      if (rawRoute && rawRoute.charAt(0) === "/" && rawRoute.indexOf("//") !== 0 && rawRoute.indexOf("\\") === -1 && !/[\u0000-\u001f\u007f]/.test(rawRoute)) {
+        try {
+          var nextUrl = new URL(rawRoute, window.location.origin);
+          if (nextUrl.origin === window.location.origin) {
+            window.location.assign(nextUrl.pathname + nextUrl.search);
+          }
+        } catch (_) {}
+      }
+      return;
+    }
     if (data.type === "set_enabled") setEnabled(data.enabled);
     if (data.type === "set_selections") {
       state.selections = Array.isArray(data.selections) ? data.selections.slice(0, 5) : [];
@@ -618,8 +642,9 @@ const CLIENT_BRIDGE_SOURCE = String.raw`(function () {
 
   function checkRoute() {
     inspectFrameworkOverlay();
-    if (state.route === window.location.pathname) return;
-    state.route = window.location.pathname;
+    var nextRoute = currentRoute();
+    if (state.route === nextRoute) return;
+    state.route = nextRoute;
     lastOverlayError = "";
     state.selections = [];
     clearHover();

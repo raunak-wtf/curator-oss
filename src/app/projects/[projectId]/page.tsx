@@ -1,13 +1,8 @@
 import { notFound, redirect } from "next/navigation";
 import { WorkspaceClient } from "@/components/workspace-client";
 import { getViewer } from "@/lib/auth0";
-import { ensurePreviewUrl, publishedAutoStopMinutes } from "@/lib/daytona";
-import { appsDomain, parseAppsHostname } from "@/lib/domains";
-import {
-  buildOwnerPreviewFrameUrl,
-  PREVIEW_OWNER_LEASE_MS,
-  signPreviewGrant,
-} from "@/lib/preview-access";
+import { publishedAutoStopMinutes } from "@/lib/daytona";
+import { appsDomain } from "@/lib/domains";
 import {
   ensureUser,
   getActiveAgentRunForProject,
@@ -20,7 +15,6 @@ import {
   listProjectConsoleLogs,
   listProjectFiles,
   listProjects,
-  touchProjectPreviewSession,
 } from "@/lib/store";
 
 type Props = {
@@ -33,35 +27,11 @@ export default async function ProjectPage({ params, searchParams }: Props) {
   const viewer = await getViewer();
   if (!viewer) redirect(`/auth/login?returnTo=${encodeURIComponent(`/projects/${projectId}`)}`);
   await ensureUser(viewer);
-  let project = await getProject(projectId, viewer.id);
+  const project = await getProject(projectId, viewer.id);
   if (!project) notFound();
 
-  if (project.sandboxId && project.mode !== "security") {
-    await touchProjectPreviewSession(project.id, PREVIEW_OWNER_LEASE_MS).catch(() => undefined);
-    const latestPreviewUrl = await ensurePreviewUrl(project).catch(() => null);
-    project = { ...project, previewUrl: latestPreviewUrl };
-  }
-
-  let initialPreviewFrameUrl: string | null = project.previewUrl;
-  if (project.previewUrl && project.mode !== "security") {
-    try {
-      const host = new URL(project.previewUrl).hostname;
-      if (parseAppsHostname(host)?.kind === "preview" && (process.env.COGNIX_EDGE_SECRET || process.env.AUTH0_SECRET)) {
-        const grant = signPreviewGrant({
-          pid: project.id,
-          host,
-          role: "owner",
-          ver: project.previewAccessVersion ?? 1,
-          email: viewer.email,
-          ttlSeconds: 12 * 3600,
-        });
-        initialPreviewFrameUrl = buildOwnerPreviewFrameUrl(project.previewUrl, grant, "/");
-      }
-    } catch {
-      initialPreviewFrameUrl = project.previewUrl;
-    }
-  }
-
+  // Let the authenticated preview route handle the sandbox wake and owner grant.
+  // Chat history and run recovery must remain available while a sandbox is asleep.
   const [messages, files, projects, cloud, query, pendingApproval, consoleEntries, subscription, activeRun] = await Promise.all([
     listMessages(project.id),
     listProjectFiles(project.id),
@@ -77,7 +47,7 @@ export default async function ProjectPage({ params, searchParams }: Props) {
   return (
     <WorkspaceClient
       initialProject={project}
-      initialPreviewFrameUrl={initialPreviewFrameUrl}
+      key={project.id}
       initialMessages={messages}
       initialFiles={files}
       initialConsoleEntries={consoleEntries}

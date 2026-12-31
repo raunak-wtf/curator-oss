@@ -225,7 +225,7 @@ export function PreviewConsolePanel({
                 type="button"
                 onClick={() => setQuery("")}
                 aria-label="Clear log filter"
-                className="absolute right-1 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded text-white/45 hover:text-white [@media(pointer:coarse)]:size-9"
+                className="absolute right-0 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded text-white/45 hover:text-white [@media(pointer:coarse)]:size-11"
               >
                 <X className="size-3" />
               </button>

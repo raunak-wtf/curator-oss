@@ -19,6 +19,7 @@ import { CustomDomainsPanel } from "@/components/custom-domains-panel";
 import { PixelLoader } from "@/components/pixel-loader";
 import { SecretsPanel } from "@/components/secrets-panel";
 import { CLOUD_FEATURE_ORDER, CLOUD_FEATURES, type CloudFeature } from "@/lib/cloud-features";
+import { confirmedPublicationUrl } from "@/lib/publish-state";
 import type { Project } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { CloudAnalyticsPanel } from "./cloud-analytics-panel";
@@ -90,6 +91,7 @@ type CloudPanelProps = {
 
 export function CloudPanel(props: CloudPanelProps) {
   const { project, cloudEnabled, cloudBusy, isBuilding, focusRequest, onSetCloudEnabled, onAskAgent } = props;
+  const publishedUrl = confirmedPublicationUrl(project, props.publishedUrl, props.publishDomainSuffix);
   const [section, setSection] = useState<CloudSection>("publish");
   const [handledFocus, setHandledFocus] = useState(focusRequest);
   const [secretNames, setSecretNames] = useState<string[] | null>(null);
@@ -235,7 +237,7 @@ export function CloudPanel(props: CloudPanelProps) {
                   publishBaseLabel={props.publishBaseLabel}
                   publishDomainSuffix={props.publishDomainSuffix}
                   publishedAutoStopMinutes={props.publishedAutoStopMinutes}
-                  publishedUrl={props.publishedUrl}
+                  publishedUrl={publishedUrl}
                   canPublish={props.canPublish}
                   isPublishing={props.isPublishing}
                   isBuilding={isBuilding}
@@ -249,7 +251,7 @@ export function CloudPanel(props: CloudPanelProps) {
               ) : section === "analytics" ? (
                 <CloudAnalyticsPanel
                   projectId={project.id}
-                  publishedUrl={props.publishedUrl}
+                  publishedUrl={publishedUrl}
                   isPublished={Boolean(project.publishedAt)}
                 />
               ) : section === "domains" ? (

@@ -1,6 +1,6 @@
 import type { ProjectFile, PublishCheckIssue, PublishCheckReport, PublishCheckSeverity } from "./types";
 
-const SOURCE_FILE_RE = /\.[cm]?[jt]sx?$/i;
+const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?|html?|vue|svelte|astro|mdx)$/i;
 const PAGE_OR_LAYOUT_RE = /(?:^|\/)(?:src\/)?app\/(?:layout|page)\.[jt]sx?$/i;
 const API_ROUTE_RE = /(?:^|\/)(?:src\/)?app\/api\/(.+)\/route\.[jt]s$/i;
 
@@ -38,7 +38,8 @@ export function runPublishCheck(
   const seoIssues: PublishCheckIssue[] = [];
   const secretValues = (options.secretValues ?? []).filter((val) => val.trim().length >= 8);
 
-  const textFiles = files.filter((file) => typeof file.content === "string");
+  const textFiles = files.filter((file) => typeof file.content === "string" && file.content.trim().length > 0);
+  let checkedFileCount = 0;
   const hasAuthSetup = textFiles.some(
     (file) =>
       /(?:^|\/)lib\/auth\.[jt]s$/i.test(file.path) ||
@@ -64,6 +65,7 @@ export function runPublishCheck(
 
     if (!SOURCE_FILE_RE.test(path)) continue;
     if (path === "public/__cognix_visual_edit.js") continue;
+    checkedFileCount += 1;
 
     // 1. Check if any actual project secret value is hardcoded in source code
     for (const secretVal of secretValues) {
@@ -197,7 +199,7 @@ export function runPublishCheck(
     }
   }
 
-  if (textFiles.length > 0) {
+  if (checkedFileCount > 0) {
     if (!hasMetadata || !hasDescriptionMetadata) {
       seoIssues.push({
         id: "seo-missing-metadata",
@@ -248,13 +250,13 @@ export function runPublishCheck(
 
   const allIssues = [...securityIssues, ...seoIssues];
   const penalty = allIssues.reduce((sum, issue) => sum + severityWeight(issue.severity), 0);
-  const score = textFiles.length === 0 ? 100 : Math.max(0, 100 - penalty);
+  const score = checkedFileCount === 0 ? 0 : Math.max(0, 100 - penalty);
   const hasCritical = securityIssues.some((issue) => issue.severity === "critical");
 
   return {
     score,
-    readyToPublish: !hasCritical,
-    checkedFileCount: textFiles.length,
+    readyToPublish: checkedFileCount > 0 && !hasCritical,
+    checkedFileCount,
     checkedAt: new Date().toISOString(),
     securityIssues,
     seoIssues,

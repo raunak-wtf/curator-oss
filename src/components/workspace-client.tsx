@@ -29,7 +29,6 @@ import {
   RotateCcw,
   Rocket,
   Search,
-  Share2,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -44,6 +43,7 @@ import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { hasPersistedPrompt, stripInitialBuildParams } from "@/lib/initial-build";
+import { buildPreviewFrameSrc, buildPreviewShareableUrl, normalizePreviewRoute } from "@/lib/preview-route";
 import { BillingPaywallDialog } from "@/components/billing-paywall-dialog";
 import { HomeSidebar, SidebarMobileTrigger, type SidebarBillingBadge } from "@/components/home-sidebar";
 import { LowCreditsBanner } from "@/components/low-credits-banner";
@@ -55,6 +55,9 @@ import { CLOUD_FEATURES, type CloudFeature } from "@/lib/cloud-features";
 import { LoadingState, PixelLoader } from "@/components/pixel-loader";
 import { useSkillCommands } from "@/components/skills/use-skill-commands";
 import { useVoiceInput } from "@/components/use-voice-input";
+import { followAgentRun, StreamDisconnected, type RunCursor } from "@/components/workspace/agent-stream";
+import { usePreviewConnection } from "@/components/workspace/use-preview-connection";
+import { BuildProgress } from "@/components/workspace/build-progress";
 import { BuildModeMenu } from "@/components/workspace/build-mode-menu";
 import { CloudPanel } from "@/components/workspace/cloud-panel";
 import { GitPanel, type BuildCheckpoint } from "@/components/workspace/git-panel";
@@ -124,7 +127,6 @@ type WorkspaceTab = "preview" | ToolTab | "launcher";
 
 type WorkspaceClientProps = {
   initialProject: Project;
-  initialPreviewFrameUrl?: string | null;
   initialMessages: Message[];
   initialFiles: ProjectFile[];
   initialConsoleEntries?: PreviewConsoleEntry[];
@@ -425,7 +427,6 @@ function assistantContent(message: Message) {
 
 export function WorkspaceClient({
   initialProject,
-  initialPreviewFrameUrl = null,
   initialMessages,
   initialFiles,
   initialConsoleEntries = [],
@@ -460,6 +461,7 @@ export function WorkspaceClient({
   const [cloudRequestError, setCloudRequestError] = useState<string | null>(null);
   const [project, setProject] = useState(initialProject);
   const reattachedAssistantId = initialActiveRunId ? `durable-assistant-${initialActiveRunId}` : null;
+  const loadedMessageIds = useRef(new Set(initialMessages.map((message) => message.id)));
   const [messages, setMessages] = useState<Message[]>(() =>
     reattachedAssistantId
       ? [
@@ -488,14 +490,26 @@ export function WorkspaceClient({
   const [paywall, setPaywall] = useState<{ reason: "subscription_required" | "credits_exhausted"; message?: string } | null>(null);
   const [previewDevice, setPreviewDevice] = useState<PreviewDevice>("desktop");
   const [previewRevision, setPreviewRevision] = useState(0);
-  const [previewFrameUrl, setPreviewFrameUrl] = useState<string | null>(initialPreviewFrameUrl ?? initialProject.previewUrl);
+  const [previewRoute, setPreviewRoute] = useState("/");
+  const [routeDraft, setRouteDraft] = useState("/");
+  const [previewTargetRoute, setPreviewTargetRoute] = useState<string | null>(null);
+  const routeEditingRef = useRef(false);
   const [sharePopoverOpen, setSharePopoverOpen] = useState(false);
-  const reconnectOnOpen = Boolean(initialProject.sandboxId) && !security &&
-    (initialProject.status !== "error" || Boolean(initialProject.previewUrl));
-  const [isPreviewReconnecting, setIsPreviewReconnecting] = useState(reconnectOnOpen);
+  const reconnectOnOpen = !security && (Boolean(initialProject.previewUrl) ||
+    (Boolean(initialProject.sandboxId) && initialProject.status !== "error" && !initialActiveRunId));
   const [visualEditEnabled, setVisualEditEnabled] = useState(false);
   const [visualEditConnecting, setVisualEditConnecting] = useState(false);
   const [visualBridgeReady, setVisualBridgeReady] = useState(false);
+  const onPreviewReady = useCallback((url: string) => {
+    setVisualBridgeReady(false);
+    // A slow sandbox wake must not replace newer build, publish or project settings.
+    setProject((current) => ({ ...current, previewUrl: url }));
+    setPreviewRevision((current) => current + 1);
+  }, []);
+  const {
+    frameUrl: previewFrameUrl, connecting: isPreviewReconnecting, problem: previewProblem,
+    connect: connectPreview, adopt: adoptPreview, reset: clearPreview,
+  } = usePreviewConnection(initialProject.id, reconnectOnOpen, onPreviewReady);
   const [visualSelections, setVisualSelections] = useState<VisualElementSelection[]>([]);
   const [consoleEntries, setConsoleEntries] = useState<PreviewConsoleEntry[]>(initialConsoleEntries);
   const [serverLogs, setServerLogs] = useState("");
@@ -543,6 +557,8 @@ export function WorkspaceClient({
       : [],
   );
   const [isCompact, setIsCompact] = useState(false);
+  const [isPhone, setIsPhone] = useState(false);
+  const [mobilePane, setMobilePane] = useState<"chat" | "workspace">("chat");
   const [relativeNow, setRelativeNow] = useState(() => new Date(initialNow).getTime());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewFrameRef = useRef<HTMLIFrameElement>(null);
@@ -551,7 +567,13 @@ export function WorkspaceClient({
   const chatPinnedRef = useRef(true);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const startedInitialPrompt = useRef(false);
-  const startedRunReattach = useRef(false);
+  const [runId, setRunId] = useState(initialActiveRunId);
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [connectionProblem, setConnectionProblem] = useState<string | null>(null);
+  const [stoppingRun, setStoppingRun] = useState<string | null>(null);
+  const cursorRef = useRef<RunCursor | null>(null);
+  const streamController = useRef<AbortController | null>(null);
+  const submittedRef = useRef(false);
   const skillCommands = useSkillCommands({ prompt, setPrompt, textareaRef: composerRef, signedIn: true });
   const voice = useVoiceInput((transcript) => setPrompt((current) => (current ? `${current} ${transcript}` : transcript)));
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -559,6 +581,7 @@ export function WorkspaceClient({
   function showTab(tab: WorkspaceTab) {
     setActiveTab(tab);
     if (tab !== "launcher") setLastTab(tab);
+    setMobilePane("workspace");
   }
 
   /** Security mode: opens the collapsed tool pane at a comfortable width. */
@@ -572,6 +595,7 @@ export function WorkspaceClient({
   function collapsePane() {
     workbenchPanelRef.current?.collapse();
     setPaneOpen(false);
+    if (isPhone) setMobilePane("chat");
   }
 
   function openTab(tab: ToolTab) {
@@ -651,11 +675,19 @@ export function WorkspaceClient({
   }
 
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 900px)");
-    const update = () => setIsCompact(media.matches);
+    const compactMedia = window.matchMedia("(max-width: 900px)");
+    const phoneMedia = window.matchMedia("(max-width: 767px)");
+    const update = () => {
+      setIsCompact(compactMedia.matches);
+      setIsPhone(phoneMedia.matches);
+    };
     update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
+    compactMedia.addEventListener("change", update);
+    phoneMedia.addEventListener("change", update);
+    return () => {
+      compactMedia.removeEventListener("change", update);
+      phoneMedia.removeEventListener("change", update);
+    };
   }, []);
 
   useEffect(() => {
@@ -698,47 +730,7 @@ export function WorkspaceClient({
     scroller.scrollTo({ top: scroller.scrollHeight, behavior: isBuilding && !prefersReducedMotion() ? "smooth" : "auto" });
   }, [messages, activities, isBuilding]);
 
-  useEffect(() => {
-    if (!reconnectOnOpen) return;
-    let cancelled = false;
-
-    const wait = (delayMs: number) => new Promise((resolve) => window.setTimeout(resolve, delayMs));
-    async function reconnectPreview() {
-      setIsPreviewReconnecting(true);
-      for (let attempt = 0; attempt < 36 && !cancelled; attempt += 1) {
-        try {
-          const response = await fetch(`/api/projects/${initialProject.id}/preview`, { cache: "no-store" });
-          const payload = await response.json();
-          if (payload.incompleteBuild && !cancelled) {
-            setIsPreviewReconnecting(false);
-            return;
-          }
-          if (response.ok && typeof payload.url === "string") {
-            if (cancelled) return;
-            setVisualBridgeReady(false);
-            setProject(payload.project
-              ? { ...(payload.project as Project), previewUrl: payload.url }
-              : (current) => ({ ...current, previewUrl: payload.url }));
-            setPreviewFrameUrl(typeof payload.frameUrl === "string" ? payload.frameUrl : payload.url);
-            setPreviewRevision((current) => current + 1);
-            setIsPreviewReconnecting(false);
-            return;
-          }
-        } catch {
-          // Keep retrying while Daytona wakes the sandbox and starts the dev server.
-        }
-        await wait(attempt < 6 ? 2_500 : 5_000);
-      }
-      if (!cancelled) setIsPreviewReconnecting(false);
-    }
-
-    void reconnectPreview();
-    return () => {
-      cancelled = true;
-    };
-  }, [initialProject.id, initialProject.sandboxId, reconnectOnOpen]);
-
-  const currentPreviewUrl = project.previewUrl;
+  const currentPreviewUrl = previewFrameUrl ? project.previewUrl : null;
   const hasPreviewSession = !security && Boolean(project.sandboxId || currentPreviewUrl);
   const hasPreviewSessionRef = useRef(hasPreviewSession);
   useEffect(() => {
@@ -1038,6 +1030,11 @@ export function WorkspaceClient({
 
       if (message.type === "ready") {
         setVisualBridgeReady(true);
+        if (typeof message.route === "string") {
+          const nextRoute = normalizePreviewRoute(message.route);
+          setPreviewRoute(nextRoute);
+          if (!routeEditingRef.current) setRouteDraft(nextRoute);
+        }
         postVisualState(visualEditEnabled, visualSelections);
         return;
       }
@@ -1055,6 +1052,11 @@ export function WorkspaceClient({
       }
       if (message.type === "route_changed") {
         setVisualSelections([]);
+        if (typeof message.route === "string") {
+          const nextRoute = normalizePreviewRoute(message.route);
+          setPreviewRoute(nextRoute);
+          if (!routeEditingRef.current) setRouteDraft(nextRoute);
+        }
       }
     }
 
@@ -1091,18 +1093,30 @@ export function WorkspaceClient({
     }
     if (!currentPreviewUrl || visualEditConnecting) return;
 
-    setVisualEditConnecting(true);
     setActiveTab("preview");
     setLastTab("preview");
+    setMobilePane("workspace");
+
+    // When the bridge is already connected, enable selection immediately without reloading the iframe.
+    if (visualBridgeReady) {
+      setVisualEditEnabled(true);
+      postVisualState(true, visualSelections);
+      toast.message("Select an element in the preview. Hold Ctrl or Cmd to select more.");
+      return;
+    }
+
+    setVisualEditConnecting(true);
     try {
       const response = await fetch(`/api/projects/${project.id}/visual-edit`, { method: "POST" });
       const payload = await response.json();
       if (!response.ok || typeof payload.url !== "string") {
         throw new Error(payload.error ?? "Visual selection could not connect to this preview.");
       }
-      setVisualBridgeReady(false);
-      setProject((current) => ({ ...current, previewUrl: payload.url }));
-      setPreviewRevision((current) => current + 1);
+      const nextFrameUrl = typeof payload.frameUrl === "string" ? payload.frameUrl : payload.url;
+      if (payload.changed || !previewFrameUrl || payload.url !== currentPreviewUrl) {
+        setPreviewTargetRoute(previewRoute);
+        adoptPreview(nextFrameUrl, payload.url);
+      }
       setVisualEditEnabled(true);
       toast.message("Select an element in the preview. Hold Ctrl or Cmd to select more.");
     } catch (error) {
@@ -1111,7 +1125,7 @@ export function WorkspaceClient({
     } finally {
       setVisualEditConnecting(false);
     }
-  }, [currentPreviewUrl, postVisualState, project.id, visualEditConnecting, visualEditEnabled, visualSelections]);
+  }, [adoptPreview, currentPreviewUrl, postVisualState, previewFrameUrl, previewRoute, project.id, visualBridgeReady, visualEditConnecting, visualEditEnabled, visualSelections]);
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
@@ -1141,11 +1155,7 @@ export function WorkspaceClient({
     (
       event: AgentStreamEvent,
       assistantId: string,
-      streamState: { lastEventId: number; terminalEventSeen: boolean },
     ) => {
-      if (typeof event.eventId === "number") {
-        streamState.lastEventId = Math.max(streamState.lastEventId, event.eventId);
-      }
       if (event.type === "heartbeat") return;
       if (event.type === "token") {
         setMessages((current) =>
@@ -1261,25 +1271,12 @@ export function WorkspaceClient({
       }
       if (event.type === "cloud_status") setCloudEnabled(event.enabled);
       if (event.type === "preview") {
-        setVisualBridgeReady(false);
         setProject((current) => ({
           ...current,
-          previewUrl: event.url,
           sandboxId: event.sandboxId ?? current.sandboxId,
-          status: "building",
         }));
-        setActiveTab("preview");
-        setLastTab("preview");
-        void fetch(`/api/projects/${project.id}/preview`, { cache: "no-store" })
-          .then((res) => (res.ok ? res.json() : null))
-          .then((payload) => {
-            setPreviewFrameUrl(payload && typeof payload.frameUrl === "string" ? payload.frameUrl : event.url);
-            setPreviewRevision((current) => current + 1);
-          })
-          .catch(() => {
-            setPreviewFrameUrl(event.url);
-            setPreviewRevision((current) => current + 1);
-          });
+        // Stay in Files or Terminal if the user is working there.
+        void connectPreview(true);
       }
       if (event.type === "files_changed") {
         setMessages((current) =>
@@ -1299,11 +1296,13 @@ export function WorkspaceClient({
           .then((payload) => payload.files && setFiles(payload.files));
       }
       if (event.type === "done") {
-        streamState.terminalEventSeen = true;
+        if (event.incompleteBuild && !event.previousPreview) clearPreview();
+        if (event.incompleteBuild && event.previousPreview) void connectPreview(true);
         if (event.commands) setLiveCommands([]);
         if (event.github) setGithubRefreshKey((current) => current + 1);
         void loadConsoleSnapshot({ silent: true });
-        if (typeof event.creditsChargedHundredths === "number") {
+        const alreadySaved = loadedMessageIds.current.has(event.messageId);
+        if (!alreadySaved && typeof event.creditsChargedHundredths === "number") {
           setBilling((current) =>
             current
               ? {
@@ -1326,8 +1325,11 @@ export function WorkspaceClient({
                 ? "draft"
                 : "ready",
         }));
-        setMessages((current) =>
-          current.map((message) =>
+        setMessages((current) => {
+          if (current.some((message) => message.id === event.messageId)) {
+            return current.filter((message) => message.id !== assistantId);
+          }
+          return current.map((message) =>
             message.id === assistantId
               ? {
                   ...message,
@@ -1352,75 +1354,138 @@ export function WorkspaceClient({
                   },
                 }
               : message,
-          ),
-        );
+          );
+        });
       }
-      if (event.type === "error") {
-        streamState.terminalEventSeen = true;
-        throw new Error(event.message);
-      }
+      if (event.type === "error") throw new Error(event.message);
     },
-    [loadConsoleSnapshot, project.id],
+    [clearPreview, connectPreview, loadConsoleSnapshot, project.id],
   );
 
-  const consumeAgentStream = useCallback(
-    async (initialResponse: Response, assistantId: string) => {
-      const durableRunId = initialResponse.headers.get("X-Cognix-Agent-Run-Id");
-      const streamState = { lastEventId: 0, terminalEventSeen: false };
+  const consumeAgentStream = useCallback(async (cursor: RunCursor, initialResponse?: Response) => {
+    streamController.current?.abort();
+    const controller = new AbortController();
+    streamController.current = controller;
+    cursorRef.current = cursor;
+    setRunId(cursor.runId);
+    setConnectionProblem(null);
+    setReconnectAttempt(0);
+    setIsBuilding(true);
+    let disconnected = false;
+    try {
+      await followAgentRun({
+        projectId: project.id,
+        cursor,
+        initialResponse,
+        signal: controller.signal,
+        onRetry: setReconnectAttempt,
+        onEvent: (event) => {
+          setReconnectAttempt(0);
+          handleAgentStreamEvent(event, cursor.assistantId);
+        },
+      });
+      setActivities((current) => current.map((item) => ({ ...item, status: "done" })));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof StreamDisconnected) {
+        // Keep the cursor, running commands, and approval card. A lost delivery channel
+        // says nothing about whether the worker succeeded or is still making changes.
+        disconnected = true;
+        setConnectionProblem(error.message);
+        setReconnectAttempt(0);
+        return;
+      }
+      const message = error instanceof Error ? error.message : "The build stopped. Try again.";
+      const cancelled = /^Build cancelled\b/i.test(message);
+      setProject((current) => ({
+        ...current,
+        status: cancelled ? (current.publishedAt ? "published" : current.previewUrl ? "ready" : "draft") : "error",
+      }));
+      if (!cancelled) toast.error(message);
+      setMessages((current) => {
+        if (cursor.runId && current.some((item) => item.id !== cursor.assistantId && item.role === "assistant" && item.metadata.agentRunId === cursor.runId)) {
+          return current.filter((item) => item.id !== cursor.assistantId);
+        }
+        return current.map((item) => item.id === cursor.assistantId ? {
+          ...item, content: message, metadata: { ...item.metadata, error: !cancelled, streaming: false },
+        } : item);
+      });
+    } finally {
+      if (!controller.signal.aborted && !disconnected) {
+        cursorRef.current = null;
+        setRunId(null);
+        setPendingApproval(null);
+        setStoppingRun(null);
+        setReconnectAttempt(0);
+        setIsBuilding(false);
+        setLiveCommands((current) => current.map((item) => item.running ? { ...item, running: false } : item));
+      }
+    }
+  }, [handleAgentStreamEvent, project.id]);
 
-      const consumeStream = async (streamResponse: Response) => {
-        if (!streamResponse.body) throw new Error("The build stream was unavailable.");
-        const reader = streamResponse.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (true) {
-          const { value: chunk, done } = await reader.read();
-          if (done) {
-            buffer += decoder.decode();
-            const trailing = buffer.trim();
-            if (trailing) {
-              for (const rawLine of trailing.split("\n")) {
-                const line = rawLine.trim();
-                if (line) handleAgentStreamEvent(JSON.parse(line) as AgentStreamEvent, assistantId, streamState);
-              }
-            }
+  const reconnectRun = () => {
+    const cursor = cursorRef.current;
+    if (cursor?.runId) void consumeAgentStream(cursor);
+    else window.location.reload();
+  };
+
+  async function stopRun() {
+    if (!runId || stoppingRun || !window.confirm("Stop this run? Changes already made will stay in the project.")) return;
+    setStoppingRun(runId);
+    try {
+      const response = await fetch(`/api/projects/${project.id}/agent?runId=${encodeURIComponent(runId)}`, {
+        method: "DELETE", signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) throw new Error("Could not stop this run. Try again.");
+      // Cancellation is asynchronous. Keep following until the worker confirms the result.
+    } catch {
+      if (cursorRef.current?.runId !== runId) return;
+      setStoppingRun(null);
+      toast.error("Could not confirm the stop request. Check the run and try again.");
+    }
+  }
+
+  /**
+   * After the user answers an approval whose live stream has already ended (the request timed out while the
+   * agent waited), or after a concurrent local build rejects a second tab, poll the conversation so
+   * earlier messages stay put and the completed continuation appears once the run finishes.
+   */
+  const watchContinuingRun = useCallback(() => {
+    if (continueWatchRef.current) return;
+    let attempts = 0;
+    const stop = () => {
+      if (continueWatchRef.current) {
+        window.clearTimeout(continueWatchRef.current);
+        continueWatchRef.current = null;
+      }
+    };
+    const tick = async () => {
+      attempts += 1;
+      try {
+        const response = await fetch(`/api/projects/${project.id}`, { cache: "no-store" });
+        const payload = await response.json();
+        const nextProject = payload.project as Project | undefined;
+        // Never clobber a live stream: only adopt the server's messages when nothing is streaming here.
+        if (!isBuildingRef.current && Array.isArray(payload.messages)) setMessages(payload.messages as Message[]);
+        if (nextProject) {
+          setProject((current) => ({ ...nextProject, previewUrl: nextProject.previewUrl ?? current.previewUrl }));
+          if (nextProject.status !== "building") {
+            if (!security && nextProject.previewUrl) void connectPreview(true);
+            stop();
             return;
           }
-          buffer += decoder.decode(chunk, { stream: true });
-          let newline = buffer.indexOf("\n");
-          while (newline >= 0) {
-            const line = buffer.slice(0, newline).trim();
-            buffer = buffer.slice(newline + 1);
-            if (line) handleAgentStreamEvent(JSON.parse(line) as AgentStreamEvent, assistantId, streamState);
-            newline = buffer.indexOf("\n");
-          }
         }
-      };
-
-      let streamResponse = initialResponse;
-      let reconnectAttempts = 0;
-      while (true) {
-        try {
-          await consumeStream(streamResponse);
-        } catch (streamError) {
-          if (!durableRunId || streamState.terminalEventSeen || reconnectAttempts >= 8) throw streamError;
-        }
-        if (!durableRunId || streamState.terminalEventSeen) break;
-        reconnectAttempts += 1;
-        await new Promise((resolve) => window.setTimeout(resolve, Math.min(4_000, reconnectAttempts * 750)));
-        streamResponse = await fetch(
-          `/api/projects/${project.id}/agent?runId=${encodeURIComponent(durableRunId)}&after=${streamState.lastEventId}`,
-          { cache: "no-store" },
-        );
-        if (!streamResponse.ok || !streamResponse.body) {
-          const payload = await streamResponse.json().catch(() => ({}));
-          throw new Error(payload.error ?? "The durable build could not reconnect.");
-        }
+      } catch {
+        // Keep trying; a transient failure shouldn't end the watch.
       }
-      return streamState;
-    },
-    [handleAgentStreamEvent, project.id],
-  );
+      if (attempts >= 120) {
+        stop();
+        return;
+      }
+      continueWatchRef.current = window.setTimeout(() => void tick(), 3_000);
+    };
+    continueWatchRef.current = window.setTimeout(() => void tick(), 1_200);
+  }, [connectPreview, project.id, security]);
 
   const submitPrompt = useCallback(
     async (
@@ -1433,7 +1498,7 @@ export function WorkspaceClient({
       const cleanPrompt = value.trim();
       const effectiveChatMode: BuildChatMode = security ? "build" : (overrideChatMode ?? chatMode);
       const ignoreComposer = options?.preserveComposer === true;
-      if (!cleanPrompt || isBuilding) return;
+      if (!cleanPrompt || isBuilding || submittedRef.current || cursorRef.current) return;
       if (!ignoreComposer) {
         if (uploads.some((item) => item.status === "uploading")) {
           toast.message("Wait for the image upload to finish before sending.");
@@ -1444,17 +1509,20 @@ export function WorkspaceClient({
           return;
         }
       }
+      submittedRef.current = true;
       const uploadedAttachments = ignoreComposer
         ? []
         : uploads.flatMap((item) => (item.attachment ? [item.attachment] : []));
       const attachmentIds = [...preuploadedIds, ...uploadedAttachments.map((item) => item.id)];
-      const selectedElements = ignoreComposer ? [] : referencedSelections;
+      const selectedElements = referencedSelections;
+      const previousStatus = project.status;
+      chatPinnedRef.current = true;
       setIsBuilding(true);
       if (effectiveChatMode === "build") {
         setErrorBaselineIso(new Date().toISOString());
       }
       setProject((current) => ({ ...current, status: "building" }));
-      if (!ignoreComposer) setPrompt("");
+      // Leave uploads and the draft intact until the server accepts this request.
       // A new run starts: drop any approval left over from a previous (possibly disconnected) run, and stop
       // following an earlier run's server-side continuation.
       setPendingApproval(null);
@@ -1500,8 +1568,6 @@ export function WorkspaceClient({
       setMessages((current) => [...current, userMessage, assistantMessage]);
 
       try {
-        if (!ignoreComposer) setUploads([]);
-
         const response = await fetch(`/api/projects/${project.id}/agent`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1514,6 +1580,24 @@ export function WorkspaceClient({
         });
         if (!response.ok || !response.body) {
           const payload = await response.json().catch(() => ({}));
+          if (response.status === 409 && typeof payload.runId === "string") {
+            const latest = await fetch(`/api/projects/${project.id}`, { cache: "no-store" });
+            const snapshot = latest.ok ? await latest.json() : null;
+            if (!Array.isArray(snapshot?.messages)) throw new Error("Refresh to reconnect to the active build.");
+            const saved = snapshot.messages as Message[];
+            if (snapshot?.project) {
+              const nextProject = snapshot.project as Project;
+              setProject((current) => ({ ...nextProject, previewUrl: nextProject.previewUrl ?? current.previewUrl }));
+            }
+            loadedMessageIds.current = new Set(saved.map((item) => item.id));
+            setMessages([...saved, assistantMessage]);
+            toast.message("Another build is running. Reconnecting and keeping your draft.");
+            await consumeAgentStream({ runId: payload.runId, assistantId, lastEventId: 0 });
+            return;
+          }
+          if (response.status === 409) {
+            watchContinuingRun();
+          }
           if (response.status === 402) {
             setPaywall({
               reason: payload.code === "CREDITS_EXHAUSTED" ? "credits_exhausted" : "subscription_required",
@@ -1522,84 +1606,51 @@ export function WorkspaceClient({
             setMessages((current) =>
               current.filter((item) => item.id !== userMessage.id && item.id !== assistantId),
             );
-            setProject((current) => ({ ...current, status: current.previewUrl ? "ready" : "draft" }));
-            setIsBuilding(false);
+            setProject((current) => ({ ...current, status: previousStatus }));
+            if (!ignoreComposer) setPrompt((current) => current || value);
             return;
           }
-          throw new Error(payload.error ?? "The build could not start.");
+          throw new Error(response.status === 401 ? "Sign in again, then resend your draft." :
+            payload.error ?? "The build could not start. Please try again.");
         }
-        postVisualState(false, []);
-        setVisualEditEnabled(false);
-        setVisualSelections([]);
+        if (!ignoreComposer) {
+          setPrompt((current) => current.trim() === cleanPrompt ? "" : current);
+          setUploads((current) => current.filter((upload) => !uploads.includes(upload)));
+        }
+        if (!ignoreComposer) {
+          postVisualState(false, []);
+          setVisualEditEnabled(false);
+          setVisualSelections([]);
+        }
 
-        await consumeAgentStream(response, assistantId);
-        setActivities((current) => current.map((item) => ({ ...item, status: "done" })));
+        await consumeAgentStream({
+          runId: response.headers.get("X-Cognix-Agent-Run-Id"), assistantId, lastEventId: 0,
+        }, response);
       } catch (error) {
-        const rawMessage = error instanceof Error ? error.message : "";
-        const message = /failed to fetch|network|load failed|quic|aborted/i.test(rawMessage)
-          ? "The live build connection dropped while Curator was working. Your sandbox may still be saving changes; wait a moment, refresh the project, then continue the build."
-          : rawMessage || "The build paused. Try again.";
-        setProject((current) => ({ ...current, status: "error" }));
+        const message = error instanceof TypeError
+          ? "Could not confirm submission. Check the project before retrying."
+          : error instanceof Error ? error.message : "The build could not start. Please try again.";
+        if (!ignoreComposer) setPrompt((current) => current || value);
+        setProject((current) => ({ ...current, status: previousStatus }));
+        setMessages((current) => current.filter((item) => item.id !== userMessage.id && item.id !== assistantId));
         toast.error(message);
-        setMessages((current) =>
-          current.map((item) => item.id === assistantId ? { ...item, content: item.content || message, metadata: { error: true } } : item),
-        );
       } finally {
-        setIsBuilding(false);
-        // Don't clear a pending approval here: if the stream merely dropped, the agent is still waiting
-        // server-side (it polls the database), so the card must stay answerable. It is cleared by the
-        // approval_resolved event, and reset when the next prompt starts.
-        setLiveCommands((current) => current.map((item) => (item.running ? { ...item, running: false } : item)));
+        submittedRef.current = false;
+        if (!cursorRef.current) setIsBuilding(false);
       }
     },
-    [approvalMode, chatMode, consumeAgentStream, isBuilding, postVisualState, project.id, security, uploads, visualSelections],
+    [approvalMode, chatMode, consumeAgentStream, isBuilding, postVisualState, project.id, project.status, security, uploads, visualSelections, watchContinuingRun],
   );
 
   useEffect(() => {
-    if (!initialActiveRunId || !reattachedAssistantId || startedRunReattach.current) return;
-    startedRunReattach.current = true;
-    const controller = new AbortController();
-
-    async function reattachRunningBuild() {
-      try {
-        const response = await fetch(
-          `/api/projects/${project.id}/agent?runId=${encodeURIComponent(initialActiveRunId!)}&after=0`,
-          { cache: "no-store", signal: controller.signal },
-        );
-        if (!response.ok || !response.body) {
-          const payload = await response.json().catch(() => ({}));
-          throw new Error(payload.error ?? "The running build could not be reconnected.");
-        }
-        await consumeAgentStream(response, reattachedAssistantId!);
-        setActivities((current) => current.map((item) => ({ ...item, status: "done" })));
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        const rawMessage = error instanceof Error ? error.message : "";
-        const message = /failed to fetch|network|load failed|quic|aborted/i.test(rawMessage)
-          ? "The live build connection dropped while Curator was working. Refresh the project to reconnect again."
-          : rawMessage || "The running build could not be reconnected.";
-        setProject((current) => ({ ...current, status: "error" }));
-        toast.error(message);
-        setMessages((current) =>
-          current.map((item) =>
-            item.id === reattachedAssistantId
-              ? { ...item, content: item.content || message, metadata: { ...item.metadata, error: true, streaming: false } }
-              : item,
-          ),
-        );
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsBuilding(false);
-          setLiveCommands((current) =>
-            current.map((item) => (item.running ? { ...item, running: false } : item)),
-          );
-        }
-      }
-    }
-
-    void reattachRunningBuild();
-    return () => controller.abort();
-  }, [consumeAgentStream, initialActiveRunId, project.id, reattachedAssistantId]);
+    const timer = initialActiveRunId && reattachedAssistantId ? setTimeout(() => {
+      void consumeAgentStream({ runId: initialActiveRunId, assistantId: reattachedAssistantId, lastEventId: 0 });
+    }, 0) : undefined;
+    return () => {
+      clearTimeout(timer);
+      streamController.current?.abort();
+    };
+  }, [consumeAgentStream, initialActiveRunId, reattachedAssistantId]);
 
   async function restoreCheckpoint(message: Message) {
     const checkpoint = checkpointCanRestore(message);
@@ -1623,20 +1674,10 @@ export function WorkspaceClient({
       if (Array.isArray(payload.files)) setFiles(payload.files as ProjectFile[]);
       if (payload.project) setProject(payload.project as Project);
       if (typeof payload.previewUrl === "string") {
-        const restoredUrl = payload.previewUrl as string;
-        setProject((current) => ({ ...current, previewUrl: restoredUrl, status: "ready" }));
-        void fetch(`/api/projects/${project.id}/preview`, { cache: "no-store" })
-          .then((res) => (res.ok ? res.json() : null))
-          .then((previewPayload) => {
-            setPreviewFrameUrl(
-              previewPayload && typeof previewPayload.frameUrl === "string" ? previewPayload.frameUrl : restoredUrl,
-            );
-            setPreviewRevision((current) => current + 1);
-          })
-          .catch(() => {
-            setPreviewFrameUrl(restoredUrl);
-            setPreviewRevision((current) => current + 1);
-          });
+        setProject((current) => ({ ...current, status: "ready" }));
+        void connectPreview(true);
+      } else if (!security) {
+        clearPreview();
       }
       setDetailsMessage(null);
       setGithubRefreshKey((current) => current + 1);
@@ -1680,22 +1721,31 @@ export function WorkspaceClient({
   }, [initialPrompt, initialAttachmentIds, initialMessages, submitPrompt]);
 
   async function refreshPreview() {
-    setIsPreviewReconnecting(true);
-    try {
-      const response = await fetch(`/api/projects/${project.id}/preview`, { cache: "no-store" });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error ?? "Preview is not ready yet.");
-      setVisualBridgeReady(false);
-      setProject(payload.project
-        ? { ...(payload.project as Project), previewUrl: payload.url }
-        : (current) => ({ ...current, previewUrl: payload.url }));
-      setPreviewFrameUrl(typeof payload.frameUrl === "string" ? payload.frameUrl : payload.url);
-      setPreviewRevision((current) => current + 1);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Preview is not ready yet.");
-    } finally {
-      setIsPreviewReconnecting(false);
+    setPreviewTargetRoute(previewRoute);
+    await connectPreview();
+  }
+
+  function navigatePreview(nextRaw: string) {
+    if (!currentPreviewUrl) return;
+    const normalized = normalizePreviewRoute(nextRaw);
+    setPreviewRoute(normalized);
+    setRouteDraft(normalized);
+    setVisualSelections([]);
+    if (visualBridgeReady && previewFrameRef.current?.contentWindow && previewOrigin) {
+      previewFrameRef.current.contentWindow.postMessage(
+        {
+          source: VISUAL_EDIT_SOURCE,
+          version: VISUAL_EDIT_VERSION,
+          channelId: visualChannel,
+          type: "navigate",
+          route: normalized,
+        },
+        previewOrigin,
+      );
+      return;
     }
+    setPreviewTargetRoute(normalized);
+    setPreviewRevision((current) => current + 1);
   }
 
   async function publishProject() {
@@ -1709,7 +1759,8 @@ export function WorkspaceClient({
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? "Run the app successfully before publishing it.");
-      setProject(payload.project);
+      const nextProject = payload.project as Project;
+      setProject((current) => ({ ...nextProject, previewUrl: nextProject.previewUrl ?? current.previewUrl }));
       setPublishedUrl(payload.url);
       if (response.status === 202 || payload.publishing === true) {
         toast.message("Publishing started. Waiting for the production build…");
@@ -1734,7 +1785,7 @@ export function WorkspaceClient({
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? "Could not check publishing status.");
       const nextProject = payload.project as Project;
-      setProject(nextProject);
+      setProject((current) => ({ ...nextProject, previewUrl: nextProject.previewUrl ?? current.previewUrl }));
       if (Array.isArray(payload.messages)) setMessages(payload.messages as Message[]);
       if (nextProject.status === "published" && nextProject.publishedAt && nextProject.publishSlug === targetSlug) {
         setPublishedUrl(targetUrl);
@@ -1755,22 +1806,14 @@ export function WorkspaceClient({
       const response = await fetch(`/api/projects/${project.id}/publish`, { method: "DELETE" });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? "Could not unpublish this app.");
-      setProject(payload.project);
+      const nextProject = payload.project as Project;
+      setProject((current) => ({ ...nextProject, previewUrl: nextProject.previewUrl ?? current.previewUrl }));
       toast.success("App unpublished. Sandbox auto-stop is enabled again.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not unpublish this app.");
     } finally {
       setIsPublishing(false);
     }
-  }
-
-  function openShareMenu() {
-    if (!currentPreviewUrl) {
-      toast.error("Build the app before sharing its preview.");
-      return;
-    }
-    showTab("preview");
-    setSharePopoverOpen(true);
   }
 
   function openFile(path: string) {
@@ -1817,58 +1860,27 @@ export function WorkspaceClient({
     }
   }
 
-  /**
-   * After the user answers an approval whose live stream has already ended (the request timed out while the
-   * agent waited), the agent keeps running on the server with no socket to push to. Poll the conversation so
-   * the earlier messages stay put and the continuation appears, until the run is no longer building.
-   */
-  function watchContinuingRun() {
-    if (continueWatchRef.current) return;
-    let attempts = 0;
-    const stop = () => {
-      if (continueWatchRef.current) {
-        window.clearTimeout(continueWatchRef.current);
-        continueWatchRef.current = null;
-      }
-    };
-    const tick = async () => {
-      attempts += 1;
-      try {
-        const response = await fetch(`/api/projects/${project.id}`, { cache: "no-store" });
-        const payload = await response.json();
-        const nextProject = payload.project as Project | undefined;
-        // Never clobber a live stream: only adopt the server's messages when nothing is streaming here.
-        if (!isBuildingRef.current && Array.isArray(payload.messages)) setMessages(payload.messages as Message[]);
-        if (nextProject) {
-          setProject((current) => ({ ...nextProject, previewUrl: current.previewUrl }));
-          if (nextProject.status !== "building") {
-            stop();
-            return;
-          }
-        }
-      } catch {
-        // Keep trying; a transient failure shouldn't end the watch.
-      }
-      if (attempts >= 120) {
-        stop();
-        return;
-      }
-      continueWatchRef.current = window.setTimeout(() => void tick(), 3_000);
-    };
-    continueWatchRef.current = window.setTimeout(() => void tick(), 1_200);
-  }
-
   useEffect(() => {
-    if (initialProject.status === "building") watchContinuingRun();
+    if (initialProject.status === "building" && !initialActiveRunId) watchContinuingRun();
+    return () => {
+      if (continueWatchRef.current) window.clearTimeout(continueWatchRef.current);
+      continueWatchRef.current = null;
+    };
     // This is a one-time recovery check for a server-side run that survived a page reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialProject.status]);
+  }, [initialProject.status, initialActiveRunId]);
 
   /** The user allowed or denied a Request review action. Keep the chat visible and follow the agent's continuation. */
   function handleApprovalSent() {
     setPendingApproval(null);
     // If the live stream is still delivering, it will show the continuation itself. Otherwise, poll for it.
     if (!isBuildingRef.current) watchContinuingRun();
+  }
+
+  function openHistory() {
+    setDetailsMessage(null);
+    openTab("git");
+    requestAnimationFrame(() => document.getElementById("git-history-heading")?.focus());
   }
 
   function openDetails(message: Message) {
@@ -1933,6 +1945,7 @@ export function WorkspaceClient({
   }
 
   function askAgent(text: string) {
+    setMobilePane("chat");
     setPrompt(text);
     requestAnimationFrame(() => {
       const composer = composerRef.current;
@@ -2002,6 +2015,7 @@ export function WorkspaceClient({
       }
       setErrorBaselineIso(new Date().toISOString());
       setChatMode("build");
+      setMobilePane("chat");
       const fixPrompt = buildConsoleFixPrompt(targetErrors, nextAttempt);
       void submitPrompt(fixPrompt, [], [], "build", { preserveComposer: true });
     },
@@ -2044,6 +2058,50 @@ export function WorkspaceClient({
     "flex size-8 items-center justify-center rounded-lg text-white/50 transition-colors hover:bg-white/[0.07] hover:text-white [@media(pointer:coarse)]:size-11";
   const tabMeta = security ? SECURITY_TOOL_TABS : TOOL_TABS;
   const activeSuggestions = security ? securitySuggestions : suggestions;
+  const latest = messages.at(-1);
+  const latestAssistant = latest?.role === "assistant" ? latest : undefined;
+  const incomplete = latestAssistant?.metadata.incompleteBuild === true || latestAssistant?.content.startsWith("## Build checkpoint");
+  const waiting = latestAssistant && questionRequestFor(latestAssistant)
+    ? "Answer the question in chat to continue."
+    : latestAssistant?.metadata.chatMode === "plan" ? "Review the plan in chat and choose Build this plan when ready." : undefined;
+  const runLabel = stoppingRun ? "Stopping the run…" :
+    reconnectAttempt ? `Reconnecting to the run… Attempt ${reconnectAttempt}` :
+    pendingApproval ? "Waiting for your approval" : activities.at(-1)?.label || "Preparing your request";
+  const previewIssue = connectionProblem || (!isBuilding && !isPreviewReconnecting && (
+    previewProblem || (incomplete || project.status === "error" ? "The last build needs a repair before Curator can show a preview." : "")
+  )) || undefined;
+  const previewAction = connectionProblem ? { label: runId ? "Reconnect" : "Refresh", onClick: reconnectRun } :
+    !isBuilding && !isPreviewReconnecting && incomplete ? { label: "Continue build", onClick: () => {
+      setMobilePane("chat");
+      const source = messages.findLast((message) => message.role === "user");
+      void submitPrompt(CONTINUE_BUILD_PROMPT, source ? attachmentIdsFor(source) : [],
+        source ? visualSelectionsFor(source) : [], "build", { preserveComposer: true });
+    } } : !isBuilding && previewProblem ? { label: "Retry preview", onClick: refreshPreview } :
+      !isBuilding && project.status === "error" ? { label: "Review last message", onClick: () => {
+        setMobilePane("chat");
+        chatPinnedRef.current = true;
+        chatScrollRef.current?.scrollTo({ top: chatScrollRef.current.scrollHeight });
+        composerRef.current?.focus();
+      } } : undefined;
+
+  const activeFrameSrc = previewFrameUrl
+    ? (previewTargetRoute ? buildPreviewFrameSrc(previewFrameUrl, previewTargetRoute) : previewFrameUrl)
+    : currentPreviewUrl
+      ? (previewTargetRoute ? buildPreviewFrameSrc(currentPreviewUrl, previewTargetRoute) : currentPreviewUrl)
+      : null;
+  const openInNewTabUrl = previewFrameUrl
+    ? buildPreviewFrameSrc(previewFrameUrl, previewRoute)
+    : currentPreviewUrl
+      ? buildPreviewShareableUrl(currentPreviewUrl, previewRoute)
+      : null;
+  const shareablePreviewUrl = currentPreviewUrl
+    ? buildPreviewShareableUrl(currentPreviewUrl, previewRoute)
+    : null;
+  const mobileWorkspaceLabel = activeTab === "preview"
+    ? "Preview"
+    : activeTab === "launcher"
+      ? "Tools"
+      : tabMeta[activeTab].label;
 
   function chooseApprovalMode(next: ApprovalMode) {
     setApprovalMode(next);
@@ -2055,43 +2113,15 @@ export function WorkspaceClient({
     }
   }
 
-  return (
-    <div className="workspace-frame">
-      {skillCommands.dialogs}
-      <BillingPaywallDialog
-        open={Boolean(paywall)}
-        reason={paywall?.reason ?? "subscription_required"}
-        message={paywall?.message}
-        returnPath={`/projects/${project.id}`}
-        onClose={() => setPaywall(null)}
-      />
-      <HomeSidebar
-        viewer={viewer}
-        projects={projects}
-        mobileOpen={sidebarOpen}
-        onMobileOpenChange={setSidebarOpen}
-        onNewChat={() => router.push("/")}
-        defaultOpen={false}
-        activeProjectId={project.id}
-        billing={billing}
-      />
-
-      <Group orientation={isCompact ? "vertical" : "horizontal"} className="min-w-0 flex-1" id="cognix-workspace">
-        <Panel
-          id="chat"
-          style={WORKSPACE_PANEL_STYLE}
-          defaultSize={startCollapsed ? "100%" : isCompact ? "52%" : "38%"}
-          minSize={isCompact ? "240px" : "340px"}
-          maxSize={security ? "100%" : isCompact ? "72%" : "60%"}
-        >
-          <section className={cn("flex h-full min-h-0 flex-col", isCompact ? "p-2 pb-1" : "py-3 pl-3 pr-1", security && !paneOpen && "workspace-chat-wide")} aria-label="Chat">
+  const chatSection = (
+          <section className={cn("flex h-full min-h-0 flex-col", isPhone ? "p-2 pt-1.5" : isCompact ? "p-2 pb-1" : "py-3 pl-3 pr-1", security && !paneOpen && "workspace-chat-wide")} aria-label="Chat">
             <div className="flex min-h-0 flex-1 flex-col overflow-clip">
               <header className="chat-header">
                 <div className="flex min-w-0 items-center gap-1">
-                  <SidebarMobileTrigger onOpen={() => setSidebarOpen(true)} />
+                  {isPhone ? null : <SidebarMobileTrigger onOpen={() => setSidebarOpen(true)} />}
                   <div className="min-w-0">
                     <h1 className="truncate text-[13px] font-semibold">{project.title}</h1>
-                    <p className="mt-0.5 text-[11px] text-white/40">{security ? (project.status === "building" ? "Working now" : project.securitySource ? `${project.securitySource.fullName} · ${project.securitySource.branch}` : "No repository attached") : project.status === "building" ? "Building now" : project.status === "publishing" ? "Publishing production" : project.status === "error" ? "Build needs attention" : hasUnpublishedChanges ? "Changes not published yet" : project.publishedAt ? "Published · up to date" : "All changes saved"}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-white/60">{connectionProblem ? "Live updates paused" : reconnectAttempt ? "Reconnecting…" : stoppingRun ? "Stopping…" : pendingApproval ? "Approval needed" : isBuilding ? security ? "Review in progress" : chatMode === "plan" ? "Preparing plan" : "Building now" : waiting ? "Waiting for your input" : security ? (project.status === "building" ? "Working now" : project.securitySource ? `${project.securitySource.fullName} · ${project.securitySource.branch}` : "No repository attached") : project.status === "building" ? "Building now" : project.status === "publishing" ? "Publishing production" : project.status === "error" ? "Build needs attention" : hasUnpublishedChanges ? "Changes not published yet" : project.publishedAt ? "Published · up to date" : "All changes saved"}</p>
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
@@ -2100,7 +2130,10 @@ export function WorkspaceClient({
                       <ShieldCheck className="size-3.5" aria-hidden="true" /> Security
                     </span>
                   ) : (
-                    <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-white/35"><History className="size-3.5" /> Saved automatically</span>
+                    <button type="button" onClick={openHistory} aria-label="Open version history" title="Review changes and restore checkpoints"
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] text-white/65 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white [@media(pointer:coarse)]:min-h-11">
+                      <History className="size-3.5" aria-hidden="true" /> History
+                    </button>
                   )}
                   {security ? (
                     <button
@@ -2168,11 +2201,11 @@ export function WorkspaceClient({
                         <div className="user-message-bubble"><MessageImages images={messageImages} /><VisualSelectionReferences selections={messageSelections} /><UserMessageContent content={message.content} /></div>
                       ) : (
                         <div className="assistant-message-body">
-                          {message.content ? <AssistantMessageContent content={assistantContent(message)} /> : isStreamingMessage ? <LoadingState label="Thinking" /> : null}
+                          {message.content ? <AssistantMessageContent content={assistantContent(message)} /> : isStreamingMessage && !connectionProblem ? <LoadingState label={reconnectAttempt ? "Reconnecting" : "Thinking"} /> : null}
                           {changeSummary ? (
                             <div className="change-summary-card">
                               <div className="flex items-center gap-2">
-                                {incompleteBuild ? <AlertCircle className="size-4 text-amber-300" /> :
+                                {isStreamingMessage ? <PixelLoader size="sm" /> : incompleteBuild || message.metadata.error ? <AlertCircle className="size-4 text-amber-300" /> :
                                   <span className="grid size-6 place-items-center rounded-md bg-emerald-400/12 text-emerald-300"><Check className="size-3.5" /></span>}
                                 <strong>{changeSummary}</strong>
                                 {wasRestored ? <span className="checkpoint-restored">Restored</span> : null}
@@ -2194,7 +2227,7 @@ export function WorkspaceClient({
                               ) : null}
                               <div className={cn("mt-3 grid gap-2", (security ? 1 : 2) + (checkpoint.canRestore ? 1 : 0) === 3 ? "grid-cols-3" : (security ? 1 : 2) + (checkpoint.canRestore ? 1 : 0) === 2 ? "grid-cols-2" : "grid-cols-1")}>
                                 <button type="button" onClick={() => openDetails(message)} disabled={!changedPaths.length} title={changedPaths.length ? "Review edited files" : "No files changed in this build"}>Details</button>
-                                {security ? null : <button type="button" onClick={() => showTab("preview")}>Preview</button>}
+                                {security ? null : <button type="button" disabled={!currentPreviewUrl} onClick={() => showTab("preview")}>{currentPreviewUrl ? "Live preview" : "No preview"}</button>}
                                 {checkpoint.canRestore ? (
                                   <button
                                     type="button"
@@ -2255,11 +2288,11 @@ export function WorkspaceClient({
                               <AgentQuestionCard
                                 key={message.id}
                                 questions={questionRequest.questions}
-                                onSubmit={(answers) => void submitPrompt(formatAnswers(questionRequest, answers))}
+                                onSubmit={(answers) => void submitPrompt(formatAnswers(questionRequest, answers), [], [], "build", { preserveComposer: true })}
                               />
                             )
                           ) : null}
-                          {!security && message.metadata.chatMode === "plan" && !isStreamingMessage && !questionRequest && !isBuilding ? (
+                          {!security && isLatestMessage && message.metadata.chatMode === "plan" && !isStreamingMessage && !questionRequest && !isBuilding ? (
                             <div className="mt-3">
                               <button
                                 type="button"
@@ -2270,6 +2303,7 @@ export function WorkspaceClient({
                                     [],
                                     [],
                                     "build",
+                                    { preserveComposer: true },
                                   );
                                 }}
                                 className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3 text-[12.5px] font-semibold text-black hover:bg-white/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white [@media(pointer:coarse)]:h-11"
@@ -2279,7 +2313,7 @@ export function WorkspaceClient({
                               </button>
                             </div>
                           ) : null}
-                          {(message.metadata.error === true || (incompleteBuild && isLatestMessage)) && previousUserMessage ? (
+                          {isLatestMessage && (message.metadata.error === true || incompleteBuild) && previousUserMessage ? (
                             <button
                               type="button"
                               className="retry-build-button"
@@ -2290,6 +2324,8 @@ export function WorkspaceClient({
                                   : previousUserMessage.content,
                                 attachmentIdsFor(previousUserMessage),
                                 visualSelectionsFor(previousUserMessage),
+                                isToolLimitError || incompleteBuild ? "build" : undefined,
+                                { preserveComposer: true },
                               )}
                             >
                               <RotateCcw className="size-3.5" /> {isToolLimitError || incompleteBuild ? "Continue build" : "Retry this build"}
@@ -2385,9 +2421,14 @@ export function WorkspaceClient({
                   }}
                 />
               ) : null}
-              <div className="mb-2 flex gap-2 overflow-x-auto px-1 pb-0.5">
-                {activeSuggestions.map((suggestion) => <button key={suggestion} type="button" className="suggestion-chip" onClick={() => setPrompt(suggestion)}>{suggestion}</button>)}
-              </div>
+              {isBuilding ? (
+                <BuildProgress label={runLabel} problem={connectionProblem} durable={Boolean(runId)}
+                  stopping={Boolean(stoppingRun)} onReconnect={reconnectRun} onStop={() => void stopRun()} />
+              ) : !prompt && !waiting && !incomplete ? (
+                <div className="mb-2 flex gap-2 overflow-x-auto px-1 pb-0.5">
+                  {activeSuggestions.map((suggestion) => <button key={suggestion} type="button" className="suggestion-chip" onClick={() => askAgent(suggestion)}>{suggestion}</button>)}
+                </div>
+              ) : null}
               <LowCreditsBanner billing={billing} isAdmin={Boolean(viewer.isAdmin)} className="mb-2" />
               <div className="rounded-2xl bg-white/[0.035]">
                 <div
@@ -2543,27 +2584,12 @@ export function WorkspaceClient({
               </div>
             </div>
           </section>
-        </Panel>
+  );
 
-        <Separator className={cn("workspace-resizer", security && !paneOpen && "is-collapsed")} />
-
-        <Panel
-          id="workbench"
-          style={WORKSPACE_PANEL_STYLE}
-          minSize={isCompact ? "180px" : "420px"}
-          {...(security
-            ? {
-                collapsible: true,
-                collapsedSize: "0%",
-                panelRef: workbenchPanelRef,
-                ...(startCollapsed ? { defaultSize: "0%" } : {}),
-                onResize: (size: { asPercentage: number }) => setPaneOpen(size.asPercentage > 0.5),
-              }
-            : {})}
-        >
+  const workbenchSection = (
           <section
             id="workspace-pane"
-            className={cn("flex h-full min-h-0 flex-col", isCompact ? "p-2 pt-1" : "py-3 pl-1 pr-3")}
+            className={cn("flex h-full min-h-0 flex-col", isPhone ? "p-2 pt-1.5" : isCompact ? "p-2 pt-1" : "py-3 pl-1 pr-3")}
             aria-label="Workspace"
             hidden={security && !paneOpen}
           >
@@ -2670,7 +2696,17 @@ export function WorkspaceClient({
                       <PanelRightClose className="size-4" />
                     </button>
                   ) : null}
-                  {security ? null : <button type="button" className="toolbar-button toolbar-expandable" onClick={openShareMenu} disabled={!currentPreviewUrl} aria-label="Share preview" title={currentPreviewUrl ? "Share preview & manage access" : "Build the app to enable sharing"}><Share2 className="size-3.5" /><span className="toolbar-control-label">Share</span></button>}
+                  {security ? null : (
+                    <PreviewSharePopover
+                      projectId={project.id}
+                      previewUrl={currentPreviewUrl}
+                      isPublished={Boolean(project.publishedAt)}
+                      open={sharePopoverOpen}
+                      onOpenChange={setSharePopoverOpen}
+                      onOpenPublish={openPublishSettings}
+                      triggerClassName="toolbar-button toolbar-expandable"
+                    />
+                  )}
                   {security ? null : <button
                     type="button"
                     className="publish-button toolbar-expandable relative"
@@ -2696,7 +2732,7 @@ export function WorkspaceClient({
                   className="h-full min-h-0 flex-col data-[shown=true]:flex"
                   data-shown={activeTab === "preview"}
                 >
-                  <div className="flex h-11 shrink-0 items-center gap-2 border-b border-white/[0.06] px-2">
+                  <div className="flex min-h-11 shrink-0 items-center gap-1.5 border-b border-white/[0.06] px-2 py-1">
                     <label className="preview-device-select toolbar-expandable" title="Preview viewport">
                       <PreviewDeviceIcon device={previewDevice} />
                       <span className="toolbar-control-label">{previewDevice === "phone" ? "Phone" : previewDevice === "tablet" ? "Tablet" : "Desktop"}</span>
@@ -2719,20 +2755,60 @@ export function WorkspaceClient({
                       {visualEditConnecting ? <PixelLoader /> : <MousePointer2 className="size-3.5" />}
                       <span className="toolbar-control-label">{visualEditEnabled ? "Done" : "Select"}</span>
                     </button>
-                    <div className="preview-address">
-                      <button type="button" aria-label="Refresh preview" onClick={() => void refreshPreview()} disabled={isPreviewReconnecting}>{isPreviewReconnecting ? <PixelLoader /> : <RefreshCw className="size-3.5" />}</button>
-                      <span>{projectHost}</span>
-                      {currentPreviewUrl ? <a href={previewFrameUrl ?? currentPreviewUrl} target="_blank" rel="noreferrer" aria-label="Open preview in a new tab"><ExternalLink className="size-3.5" /></a> : null}
-                    </div>
-                    <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                      <PreviewSharePopover
-                        projectId={project.id}
-                        previewUrl={currentPreviewUrl}
-                        isPublished={Boolean(project.publishedAt)}
-                        open={sharePopoverOpen}
-                        onOpenChange={setSharePopoverOpen}
-                        onOpenPublish={openPublishSettings}
+                    <form
+                      className="preview-address"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        navigatePreview(routeDraft);
+                      }}
+                    >
+                      <button type="button" aria-label="Refresh preview" title="Refresh preview" onClick={() => void refreshPreview()} disabled={isPreviewReconnecting}>{isPreviewReconnecting ? <PixelLoader /> : <RefreshCw className="size-3.5" />}</button>
+                      <input
+                        type="text"
+                        value={currentPreviewUrl ? routeDraft : ""}
+                        onChange={(event) => setRouteDraft(event.target.value)}
+                        onFocus={(event) => {
+                          routeEditingRef.current = true;
+                          event.currentTarget.select();
+                        }}
+                        onBlur={() => {
+                          routeEditingRef.current = false;
+                          setRouteDraft(previewRoute);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            setRouteDraft(previewRoute);
+                            event.currentTarget.blur();
+                          }
+                        }}
+                        disabled={!currentPreviewUrl}
+                        placeholder={currentPreviewUrl ? "/" : projectHost}
+                        aria-label="Preview route path"
+                        title={currentPreviewUrl ? `${projectHost}${previewRoute} — type a path and press Enter` : projectHost}
+                        spellCheck={false}
+                        autoComplete="off"
                       />
+                      {shareablePreviewUrl ? (
+                        <button
+                          type="button"
+                          aria-label="Copy preview URL"
+                          title="Copy preview URL"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(shareablePreviewUrl);
+                              toast.success("Preview link copied.");
+                            } catch {
+                              toast.error("Copy failed. Open the preview in a new tab to copy the link.");
+                            }
+                          }}
+                        >
+                          <Copy className="size-3.5" />
+                        </button>
+                      ) : null}
+                      {openInNewTabUrl ? <a href={openInNewTabUrl} target="_blank" rel="noreferrer" aria-label="Open preview in a new tab" title="Open preview in a new tab"><ExternalLink className="size-3.5" /></a> : null}
+                    </form>
+                    <div className="ml-auto flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
                         className={cn(
@@ -2768,14 +2844,14 @@ export function WorkspaceClient({
                   </div>
                   <div className="relative flex min-h-0 flex-1 flex-col">
                     <div className={cn("relative min-h-0 flex-1", consoleDrawerOpen && consoleExpanded && "hidden")}>
-                      {currentPreviewUrl && !isPreviewReconnecting ? (
+                      {currentPreviewUrl && activeFrameSrc ? (
                         <div className={cn("preview-frame-wrap", `is-${previewDevice}`)}>
                           <div className="preview-device-stage">
                             <iframe
-                              key={`${previewFrameUrl ?? currentPreviewUrl}:${previewRevision}`}
+                              key={`${activeFrameSrc}:${previewRevision}`}
                               ref={previewFrameRef}
                               title={`${project.title} ${previewDevice} preview`}
-                              src={previewFrameUrl ?? currentPreviewUrl}
+                              src={activeFrameSrc}
                               sandbox="allow-forms allow-modals allow-popups allow-same-origin allow-scripts"
                               onLoad={() => postVisualState(visualEditEnabled, visualSelections)}
                             />
@@ -2786,16 +2862,18 @@ export function WorkspaceClient({
                               <span>{visualBridgeReady ? "Click an element · Ctrl/Cmd-click to add · Esc to exit" : "Connecting element selector…"}</span>
                             </div>
                           ) : null}
-                          <div className="preview-floating-tools"><button type="button" aria-label="Copy preview URL" title="Copy preview URL" onClick={() => { void navigator.clipboard.writeText(currentPreviewUrl); toast.success("Preview link copied."); }}><Copy className="size-4" /></button></div>
+                          {(previewProblem || (!isBuilding && incomplete && latestAssistant?.metadata.previousPreview === true)) && (
+                            <div role="status" className="absolute inset-x-3 top-3 mx-auto flex w-fit max-w-[95%] items-center gap-2 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs text-white shadow-md">
+                              {previewProblem ? "Refresh failed. Showing the previous preview." : "Showing the last verified preview"}
+                              {previewProblem && <button className="min-h-8 px-1 underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white [@media(pointer:coarse)]:min-h-11" type="button" onClick={refreshPreview}>Retry</button>}
+                            </div>
+                          )}
                         </div>
-                      ) : project.status === "error" && !isPreviewReconnecting ? (
-                        <div className="preview-placeholder" role="status">
-                          <div className="preview-empty-state">
-                            <h2>Preview needs attention</h2>
-                            <p>Continue the build in chat to repair and verify the homepage.</p>
-                          </div>
-                        </div>
-                      ) : <PreviewPlaceholder reconnecting={isPreviewReconnecting} />}
+                      ) : (
+                        <PreviewPlaceholder reconnecting={isPreviewReconnecting} working={isBuilding ? runLabel : undefined}
+                          issue={previewIssue} waiting={!isBuilding ? waiting : undefined} action={previewAction}
+                          fileCount={latestAssistant && isBuilding ? changedPathsFor(latestAssistant).length : 0} />
+                      )}
 
                       {!isBuilding && actionableConsoleErrors.length > 0 ? (
                         <div
@@ -2913,6 +2991,7 @@ export function WorkspaceClient({
                       files={files}
                       latestChanges={latestBuild ? fileChangesFor(latestBuild.message) : undefined}
                       selectedPath={selectedCodePath}
+                      active={activeTab === "code" && (!isPhone || mobilePane === "workspace")}
                       onSelectPath={openFile}
                       onFilesChange={setFiles}
                     />
@@ -3010,8 +3089,133 @@ export function WorkspaceClient({
               </div>
             </div>
           </section>
-        </Panel>
-      </Group>
+  );
+
+  return (
+    <div className="workspace-frame">
+      {skillCommands.dialogs}
+      <BillingPaywallDialog
+        open={Boolean(paywall)}
+        reason={paywall?.reason ?? "subscription_required"}
+        message={paywall?.message}
+        returnPath={`/projects/${project.id}`}
+        onClose={() => setPaywall(null)}
+      />
+      <HomeSidebar
+        viewer={viewer}
+        projects={projects}
+        mobileOpen={sidebarOpen}
+        onMobileOpenChange={setSidebarOpen}
+        onNewChat={() => router.push("/")}
+        defaultOpen={false}
+        activeProjectId={project.id}
+        billing={billing}
+      />
+
+      {isPhone ? (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="flex min-h-12 shrink-0 items-center gap-2 border-b border-white/[0.08] bg-[#101010] px-2 py-1">
+            <SidebarMobileTrigger onOpen={() => setSidebarOpen(true)} />
+            <div role="tablist" aria-label="Workspace view" className="grid min-w-0 flex-1 grid-cols-2 gap-1 rounded-lg bg-white/[0.05] p-0.5">
+              <button
+                type="button"
+                role="tab"
+                id="mobile-view-tab-chat"
+                aria-selected={mobilePane === "chat"}
+                aria-controls="mobile-view-panel-chat"
+                onClick={() => setMobilePane("chat")}
+                className={cn(
+                  "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium transition-colors [@media(pointer:coarse)]:min-h-11",
+                  mobilePane === "chat" ? "bg-white/[0.12] text-white" : "text-white/60 hover:text-white",
+                )}
+              >
+                <MessageSquare className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Chat</span>
+                {isBuilding ? <span className="size-1.5 rounded-full bg-indigo-400 animate-pulse motion-reduce:animate-none" aria-hidden="true" /> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="mobile-view-tab-workspace"
+                aria-selected={mobilePane === "workspace"}
+                aria-controls="mobile-view-panel-workspace"
+                onClick={() => {
+                  if (security && !paneOpen) {
+                    if (!openTabs.length) setActiveTab("launcher");
+                    setPaneOpen(true);
+                  }
+                  setMobilePane("workspace");
+                }}
+                className={cn(
+                  "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium transition-colors [@media(pointer:coarse)]:min-h-11",
+                  mobilePane === "workspace" ? "bg-white/[0.12] text-white" : "text-white/60 hover:text-white",
+                )}
+              >
+                <Globe2 className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{mobileWorkspaceLabel}</span>
+                {!security && consoleErrorCount > 0 ? (
+                  <span className="rounded-full bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 tabular-nums leading-none">
+                    {consoleErrorCount}
+                  </span>
+                ) : !security && currentPreviewUrl ? (
+                  <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                ) : null}
+              </button>
+            </div>
+          </div>
+          <div className="relative min-h-0 flex-1">
+            <div
+              role="tabpanel"
+              id="mobile-view-panel-chat"
+              aria-labelledby="mobile-view-tab-chat"
+              hidden={mobilePane !== "chat"}
+              className="h-full min-h-0"
+            >
+              {chatSection}
+            </div>
+            <div
+              role="tabpanel"
+              id="mobile-view-panel-workspace"
+              aria-labelledby="mobile-view-tab-workspace"
+              hidden={mobilePane !== "workspace"}
+              className="h-full min-h-0"
+            >
+              {workbenchSection}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <Group orientation={isCompact ? "vertical" : "horizontal"} className="min-w-0 flex-1" id="cognix-workspace">
+          <Panel
+            id="chat"
+            style={WORKSPACE_PANEL_STYLE}
+            defaultSize={startCollapsed ? "100%" : isCompact ? "52%" : "38%"}
+            minSize={isCompact ? "240px" : "340px"}
+            maxSize={security ? "100%" : isCompact ? "72%" : "60%"}
+          >
+            {chatSection}
+          </Panel>
+
+          <Separator className={cn("workspace-resizer", security && !paneOpen && "is-collapsed")} />
+
+          <Panel
+            id="workbench"
+            style={WORKSPACE_PANEL_STYLE}
+            minSize={isCompact ? "180px" : "420px"}
+            {...(security
+              ? {
+                  collapsible: true,
+                  collapsedSize: "0%",
+                  panelRef: workbenchPanelRef,
+                  ...(startCollapsed ? { defaultSize: "0%" } : {}),
+                  onResize: (size: { asPercentage: number }) => setPaneOpen(size.asPercentage > 0.5),
+                }
+              : {})}
+          >
+            {workbenchSection}
+          </Panel>
+        </Group>
+      )}
     </div>
   );
 }

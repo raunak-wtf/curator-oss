@@ -93,7 +93,7 @@ import { buildDeterministicCommitMessage, computeSafeAutofixes } from "./autofix
 import { compactAgentMessages, shouldCompactContext, truncateCommandOutputDeterministically } from "./context-compaction";
 import { parseBuildDiagnostics } from "./diagnostic-parser";
 import { shouldProbeContracts } from "./project-contracts";
-import { compilerIssue, compilerRecovery, compilerRepairPrompt, rootBuildAttempt } from "./compiler-recovery";
+import { compilerIssue, compilerRecovery, compilerRepairPrompt, rootBuildResult } from "./compiler-recovery";
 import { createFrontendDesignBlueprint, renderFrontendDesignBlueprint, starterIntent } from "./frontend-design-blueprint";
 import { createAgentLoopGuard, resolveAdaptiveTurnBudget, resolveBuildTimeBudget, type AgentTurnBudget } from "./loop-guard";
 import {
@@ -925,15 +925,16 @@ export async function runAgent(input: {
     const pages = verificationRoutes(activePages(), requested);
     for (let i = 0; i < pages.length; i += 10) {
       await emit({ type: "status", label: "Checking the rendered preview at three widths" });
+      const pageRoutes = pages.slice(i, i + 10);
       const check = await runPerformance.withStage("probe", () =>
-        executeAgentTool(project, sandbox, "inspect_preview", { routes: pages.slice(i, i + 10) }, { cloudEnabled: cloudState.enabled }),
+        executeAgentTool(project, sandbox, "inspect_preview", { routes: pageRoutes }, { cloudEnabled: cloudState.enabled, pageRoutes }),
       ).catch(() => null);
       browser.state = check?.browserState ?? "unavailable";
       frontendPreviewInspected = browser.state === "clean";
       previewReady = browser.state === "clean";
       if (browser.state === "unavailable") return "Browser verification unavailable. Check the preview and retry.";
       if (browser.state === "issues") {
-        return "Fix the preview issues and verify again. If hasContent is false, replace the blank starter at / with the requested homepage or a working same-origin redirect. " + redactConsoleSecrets(
+        return "Repair the failing routes, then verify again. expectedHtml means a page returned non-HTML. For hasContent=false, render the requested UI at the reported route or fix its same-origin redirect. " + redactConsoleSecrets(
           check?.output.slice(0, 2500) ?? "", Object.values(decryptedSecrets),
         );
       }
@@ -1855,9 +1856,11 @@ export async function runAgent(input: {
 
       let toolOutput: string;
       try {
+        const pageRoutes = call.function.name === "inspect_preview" ? verificationRoutes(activePages(), requested) : undefined;
         const result = await runPerformance.withStage(toolStage, () =>
           executeAgentTool(project, sandbox, call.function.name, toolInput, {
             cloudEnabled: cloudState.enabled,
+            pageRoutes,
           }),
         );
         if (terminalEntry) await terminal.end(terminalEntry, parseRunCommandOutput(result.output));
@@ -1883,7 +1886,7 @@ export async function runAgent(input: {
           }
           frontendPreviewInspected = result.browserVerified === true;
           if (result.browserState && routes[0] === "/" && devServerFreshSinceLastBuild &&
-            verificationRoutes(activePages(), requested).every(page => routes.includes(page)) &&
+            pageRoutes?.every(page => routes.includes(page)) &&
             (!("port" in toolInput) || toolInput.port === 3000)) browser.state = result.browserState;
         }
         if (["write_file", "edit_file", "batch_edit_files", "move_file", "delete_file"].includes(call.function.name)) {
@@ -1925,34 +1928,27 @@ export async function runAgent(input: {
             } else {
               unresolvedErrors.push(`Command exited ${parsedCmd.exitCode}: ${command.slice(0, 120)}`);
             }
-          } else if (parsedCmd.exitCode === 0 && isProductionBuildCommand(command)) {
-            unresolvedErrors.length = 0;
           }
 
           if (isProductionBuildCommand(command)) {
-            attemptedRootBuild = !!commandInput && !commandInput.directory && !commandInput.cwd &&
-              rootBuildAttempt(command, Boolean(commandInput.background));
+            const build = rootBuildResult(command, parsedCmd.exitCode, commandInput ?? {});
+            attemptedRootBuild = build.attempted;
+            productionBuildPassed = build.passed;
             typeIssue = attemptedRootBuild && parsedCmd.exitCode ? compilerIssue(cmdDiagnostics) : undefined;
             if (attemptedRootBuild && cmdDiagnostics.length) unresolvedErrors.splice(0, unresolvedErrors.length,
               ...cmdDiagnostics.map(d => redactConsoleSecrets(`${d.code} ${d.filePath ?? ""}:${d.line ?? ""} ${d.message.slice(0, 240)}`, Object.values(decryptedSecrets))));
             dirtyAfterBuild = false;
             commandAfterBuild = false;
             devServerFreshSinceLastBuild = false;
-            try {
-              const commandResult = JSON.parse(result.output) as { exitCode?: number };
-              productionBuildPassed = commandResult.exitCode === 0 && !commandInput?.background &&
-                !commandInput?.directory && !commandInput?.cwd;
-            } catch {
-              productionBuildPassed = false;
-            }
             if (productionBuildPassed) {
+              unresolvedErrors.length = 0;
               missingImports = [];
               passedFinalCommand = call === calls.at(-1);
               cachedBuild = buildKey;
               revision = buildKey ? await nextBuildRevision(sandbox, projectRoot) : null;
               progressMs = Date.now() - runStartedAt;
             }
-            if (boundedAgentEnabled && !productionBuildPassed && fileChanges.size > 0) {
+            if (boundedAgentEnabled && attemptedRootBuild && !productionBuildPassed && fileChanges.size > 0) {
               const autofixCandidates = [...fileChanges.values()]
                 .filter((change): change is FileChangeSnapshot & { after: string } => typeof change.after === "string")
                 .map((change) => ({
@@ -2015,6 +2011,9 @@ export async function runAgent(input: {
           }
         }
         toolOutput = result.output;
+        if (commandInput && isProductionBuildCommand(commandText) && !attemptedRootBuild) {
+          toolOutput += "\nBuild unverified. Run the build script alone in the project root, in the foreground, without piping or masking its exit status.";
+        }
         if (typeIssue && call.function.name === "run_command" && !commandAfterBuild) {
           toolOutput += "\n" + compilerRepairPrompt;
         }

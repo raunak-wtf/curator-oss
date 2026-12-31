@@ -1,6 +1,8 @@
 import { requireViewer } from "@/lib/auth0";
 import { ensurePreviewUrl, getProjectFsRoot, getProjectRoot, getSandbox } from "@/lib/daytona";
+import { parseAppsHostname } from "@/lib/domains";
 import { errorResponse, notFound } from "@/lib/http";
+import { buildOwnerPreviewFrameUrl, signPreviewGrant } from "@/lib/preview-access";
 import { getProject } from "@/lib/store";
 import { ensureVisualEditBridge } from "@/lib/visual-edit-bridge";
 
@@ -34,7 +36,24 @@ export async function POST(_request: Request, context: Context) {
     if (!url) {
       return Response.json({ error: "Start or repair the preview before selecting elements." }, { status: 409 });
     }
-    return Response.json({ url, changed: result.changed });
+    let frameUrl = url;
+    try {
+      const host = new URL(url).hostname;
+      if (parseAppsHostname(host)?.kind === "preview" && (process.env.COGNIX_EDGE_SECRET || process.env.AUTH0_SECRET)) {
+        const grant = signPreviewGrant({
+          pid: project.id,
+          host,
+          role: "owner",
+          ver: project.previewAccessVersion ?? 1,
+          email: viewer.email,
+          ttlSeconds: 12 * 3600,
+        });
+        frameUrl = buildOwnerPreviewFrameUrl(url, grant, "/");
+      }
+    } catch {
+      frameUrl = url;
+    }
+    return Response.json({ url, frameUrl, changed: result.changed });
   } catch (error) {
     return errorResponse(error);
   }

@@ -1,4 +1,4 @@
-import { proxyActivities } from "@temporalio/workflow";
+import { ActivityCancellationType, CancellationScope, isCancellation, patched, proxyActivities } from "@temporalio/workflow";
 import type * as activities from "./activities";
 
 export type AgentRunWorkflowInput = { runId: string };
@@ -14,6 +14,8 @@ const { executeAgentRunActivity } = proxyActivities<typeof activities>({
   startToCloseTimeout: "45 minutes",
   scheduleToCloseTimeout: "60 minutes",
   heartbeatTimeout: "5 minutes",
+  // Keep the project locked until the current worker acknowledges cancellation.
+  cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
   retry: {
     initialInterval: "5 seconds",
     backoffCoefficient: 2,
@@ -22,12 +24,29 @@ const { executeAgentRunActivity } = proxyActivities<typeof activities>({
   },
 });
 
+const { finalizeAgentRunFailureActivity } = proxyActivities<typeof activities>({
+  startToCloseTimeout: "1 minute",
+  scheduleToCloseTimeout: "30 minutes",
+  retry: { initialInterval: "2 seconds", maximumInterval: "1 minute" },
+});
+
 /**
  * The history intentionally contains only an opaque run ID. Customer prompts, source code,
  * tool output, and credentials are loaded by the Activity from Cognix's own data stores.
  */
 export async function agentRunWorkflow(input: AgentRunWorkflowInput): Promise<void> {
-  await executeAgentRunActivity(input);
+  try {
+    await executeAgentRunActivity(input);
+  } catch (error) {
+    // Replays of already-closed workflows have no cleanup command in their history.
+    if (patched("agent-terminal-recovery-v1")) {
+      const result = await CancellationScope.nonCancellable(() =>
+        finalizeAgentRunFailureActivity({ runId: input.runId, cancelled: isCancellation(error) }),
+      );
+      if (result === "completed") return;
+    }
+    throw error;
+  }
 }
 
 const { executePublishProjectActivity, finalizePublishFailureActivity } = proxyActivities<typeof activities>({

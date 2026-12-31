@@ -1,5 +1,5 @@
 ﻿import { expect, it } from "vitest";
-import { compilerIssue, compilerRecovery, rootBuildAttempt } from "./compiler-recovery";
+import { compilerIssue, compilerRecovery, rootBuildAttempt, rootBuildResult } from "./compiler-recovery";
 
 it("recognizes the clean root build from the failed travel run", () => {
   expect(rootBuildAttempt("rm -rf .next && npm run build", false)).toBe(true);
@@ -9,6 +9,19 @@ it("recognizes the clean root build from the failed travel run", () => {
   expect(rootBuildAttempt("npm run build", true)).toBe(false);
 });
 import { parseBuildDiagnostics } from "./diagnostic-parser";
+
+it("only credits the foreground root build's own exit code", () => {
+  for (const command of ["npm run build || true", "npm run build | tail -5", "cd sub && npm run build", "npm run build && echo OK"]) {
+    expect(rootBuildResult(command, 0, {})).toEqual({ attempted: false, passed: false });
+  }
+  for (const options of [{ background: true }, { directory: "other" }, { cwd: "other" }]) {
+    expect(rootBuildResult("npm run build", 0, options)).toEqual({ attempted: false, passed: false });
+  }
+  for (const exit of [1, null]) {
+    expect(rootBuildResult("npm run build", exit, {})).toEqual({ attempted: true, passed: false });
+  }
+  expect(rootBuildResult("rm -rf .next && npm run build", 0, { directory: "." })).toEqual({ attempted: true, passed: true });
+});
 
 it("keeps distinct missing fields on one line and removes duplicates", () => {
   const error = (column: number, field: string) =>

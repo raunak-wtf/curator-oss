@@ -3,7 +3,7 @@ import { isSecretsEncryptionConfigured } from "../secrets-crypto";
 import { Context, heartbeat } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/common";
 import { runAgent } from "@/lib/ai/runner";
-import { continuationFromError } from "@/lib/ai/continuation";
+import { continuationFromError, type ContinuationRecord } from "@/lib/ai/continuation";
 import { describeAgentError, publicAgentError } from "@/lib/ai/agent-errors";
 import { deployPublishedApp } from "@/lib/daytona";
 import { verifyProjectDomains } from "@/lib/dns";
@@ -24,8 +24,10 @@ import {
   updateAgentRun,
   updateProject,
 } from "@/lib/store";
-import type { AgentEvent, Attachment } from "@/lib/types";
+import type { AgentEvent, AgentRun, Attachment } from "@/lib/types";
 import type { AgentRunWorkflowInput, PublishProjectWorkflowInput } from "./workflows";
+
+const cancellationMessage = "Build cancelled. Send another prompt to continue.";
 
 async function resolveAttachments(ids: string[], ownerId: string, projectId: string) {
   const items = await Promise.all(ids.map((id) => getAttachment(id, ownerId)));
@@ -38,6 +40,68 @@ async function resolveAttachments(ids: string[], ownerId: string, projectId: str
   return attachments;
 }
 
+async function recoverCompletedRun(run: AgentRun) {
+  await updateAgentRun(run.id, {
+    status: "completed",
+    completedAt: new Date().toISOString(),
+    error: null,
+  });
+  await clearAgentCheckpoint(run.id).catch(() => undefined);
+}
+
+/** Write the event first for redelivery and release the active-project lock last. */
+async function finishInterruptedRun(
+  run: AgentRun,
+  cancelled: boolean,
+  message: string,
+  eventPersisted: boolean,
+  continuation?: ContinuationRecord | null,
+) {
+  if (!eventPersisted) await appendAgentRunEvent(run.id, { type: "error", message });
+  // Settlement is keyed by run ID. Any charge already queued by the agent takes precedence.
+  if (run.reservedCreditsHundredths > 0) await releaseRunHold(run);
+  const project = await getProject(run.projectId, run.ownerId);
+  if (project) {
+    const alreadySaved = eventPersisted && (await listMessages(project.id)).some(
+      item => item.role === "assistant" && item.metadata?.agentRunId === run.id,
+    );
+    if (!alreadySaved) {
+      await createMessage(project.id, "assistant", message, {
+        error: true, agentRunId: run.id, ...(continuation ? { continuation } : {}),
+      });
+    }
+    await updateProject(project.id, run.ownerId, {
+      status: project.publishedAt ? "published" : cancelled ? (project.previewUrl ? "ready" : "draft") : "error",
+    });
+  }
+  await updateAgentRun(run.id, {
+    status: cancelled ? "cancelled" : "failed", completedAt: new Date().toISOString(),
+    error: cancelled ? null : message,
+  });
+  await clearAgentCheckpoint(run.id).catch(() => undefined);
+}
+
+/**
+ * The activity body may never start (queued cancellation), fail during setup, or
+ * exhaust its heartbeat retries. Recover without replaying any user or tool work.
+ */
+export async function finalizeAgentRunFailureActivity(input: AgentRunWorkflowInput & { cancelled: boolean }) {
+  const run = await getAgentRun(input.runId);
+  if (!run) return "missing";
+  if (run.status === "completed" || run.status === "cancelled" || run.status === "failed") return run.status;
+  const last = (await getLatestAgentRunEvent(run.id))?.event;
+  if (last?.type === "done") {
+    await recoverCompletedRun(run);
+    return "completed";
+  }
+  const cancelled = input.cancelled || run.status === "cancel_requested";
+  const message = last?.type === "error" ? last.message : cancelled
+    ? cancellationMessage
+    : "The build worker stopped after automatic retries. Review the saved changes and retry the build.";
+  await finishInterruptedRun(run, cancelled, message, last?.type === "error");
+  return cancelled ? "cancelled" : "failed";
+}
+
 export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Promise<void> {
   const run = await getAgentRun(input.runId);
   if (!run) throw new Error(`Agent run ${input.runId} does not exist.`);
@@ -47,11 +111,7 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
   }
   const latestPersistedEvent = await getLatestAgentRunEvent(run.id);
   if (latestPersistedEvent?.event.type === "done") {
-    await updateAgentRun(run.id, {
-      status: "completed",
-      completedAt: new Date().toISOString(),
-      error: null,
-    });
+    await recoverCompletedRun(run);
     return;
   }
 
@@ -59,21 +119,9 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
   // Never re-enter the agent after a terminal event or a pending cancellation.
   if (latestPersistedEvent?.event.type === "error" || run.status === "cancel_requested") {
     const cancelled = run.status === "cancel_requested";
-    if (cancelled && run.attempt === 0 && run.reservedCreditsHundredths > 0) await releaseRunHold(run);
-    const message = latestPersistedEvent?.event.type === "error" ? latestPersistedEvent.event.message : "Build cancelled.";
-    const project = await getProject(run.projectId, run.ownerId);
-    if (project) {
-      await updateProject(project.id, run.ownerId, {
-        status: project.publishedAt ? "published" : cancelled ? "draft" : "error",
-      });
-    }
-    if (latestPersistedEvent?.event.type !== "error") {
-      await appendAgentRunEvent(run.id, { type: "error", message });
-    }
-    await updateAgentRun(run.id, {
-      status: cancelled ? "cancelled" : "failed", completedAt: new Date().toISOString(),
-      error: cancelled ? null : message,
-    });
+    const message = latestPersistedEvent?.event.type === "error" ? latestPersistedEvent.event.message
+      : cancellationMessage;
+    await finishInterruptedRun(run, cancelled, message, latestPersistedEvent?.event.type === "error");
     if (cancelled) return;
     throw ApplicationFailure.nonRetryable(message, "CognixAgentRunFailed");
   }
@@ -103,6 +151,10 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
   let pendingTokenText = "";
   let tokenFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let eventWriteChain = Promise.resolve();
+  const signal = Context.current().cancellationSignal;
+  // Heartbeats send the cancellation request to the SDK but do not throw it.
+  // Worker shutdown/timeouts are different signals and may trigger safe redelivery.
+  const cancellationRequested = () => signal?.aborted && signal.reason?.message === "CANCELLED";
   const heartbeatTimer = setInterval(() => {
     try {
       heartbeat({ runId: run.id, type: "running" });
@@ -129,6 +181,7 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
   };
   const emit = async (event: AgentEvent) => {
     if (heartbeatError) throw heartbeatError;
+    if (cancellationRequested() && event.type !== "done") signal.throwIfAborted();
     heartbeat({ runId: run.id, type: event.type });
     if (event.type === "token") {
       pendingTokenText += event.value;
@@ -149,13 +202,10 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
 
   try {
     heartbeat({ runId: run.id, type: "started" });
+    if (cancellationRequested()) signal.throwIfAborted();
     const prior = run.attempt > 0 ? await readAgentCheckpoint(run.id) : null;
     if (run.attempt > 0 && !prior && latestPersistedEvent) {
       throw new Error("No safe checkpoint is available. Inspect the latest workspace changes before continuing.");
-    }
-    if (prior && prior.phase !== "ready" && run.reservedCreditsHundredths > 0) {
-      // A previously queued or posted charge takes precedence over this release.
-      await releaseRunHold(run);
     }
     const resume = prior ? openTurn(run.id, prior) : undefined;
     await runAgent({
@@ -187,27 +237,11 @@ export async function executeAgentRunActivity(input: AgentRunWorkflowInput): Pro
     if (terminalEventPersisted) throw error;
     const latestRun = await getAgentRun(run.id);
     if (latestRun && latestRun.attempt !== attempt) throw error;
-    const cancelled = latestRun?.status === "cancel_requested";
+    const cancelled = latestRun?.status === "cancel_requested" || cancellationRequested();
     if (!cancelled) console.error("agent.run_failed", { runId: run.id, projectId: project.id, ...describeAgentError(error) });
-    const message = cancelled ? "Build cancelled." : publicAgentError(error);
+    const message = cancelled ? cancellationMessage : publicAgentError(error);
     const continuation = continuationFromError(error);
-    await appendAgentRunEvent(run.id, { type: "error", message });
-    terminalEventPersisted = true;
-    await Promise.allSettled([
-      updateProject(project.id, run.ownerId, {
-        status: cancelled ? (project.publishedAt ? "published" : "draft") : project.publishedAt ? "published" : "error",
-      }),
-      createMessage(project.id, "assistant", message, {
-        error: true,
-        agentRunId: run.id,
-        ...(continuation ? { continuation } : {}),
-      }),
-      updateAgentRun(run.id, {
-        status: cancelled ? "cancelled" : "failed",
-        completedAt: new Date().toISOString(),
-        error: cancelled ? null : message,
-      }),
-    ]);
+    await finishInterruptedRun(run, cancelled, message, false, continuation);
     if (cancelled) throw error;
     throw ApplicationFailure.nonRetryable(message, "CognixAgentRunFailed");
   } finally {

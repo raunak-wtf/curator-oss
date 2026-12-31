@@ -2,9 +2,10 @@
 
 import { CheckCircle2, Copy, ExternalLink, History, RefreshCw, Rocket, SearchCheck, ShieldAlert, Sparkles } from "lucide-react";
 import { PixelLoader } from "@/components/pixel-loader";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { isReservedPublishSlug } from "@/lib/domains";
+import { publishCheckBlockReason, publishRepairPrompt } from "@/lib/publish-state";
 import type { Project, PublishCheckIssue, PublishCheckReport } from "@/lib/types";
 import { cn, formatRelativeDate } from "@/lib/utils";
 
@@ -49,59 +50,64 @@ export function PublishSection({
 }: PublishSectionProps) {
   const slugId = useId();
   const slugInputRef = useRef<HTMLInputElement>(null);
-  const [checkReport, setCheckReport] = useState<PublishCheckReport | null>(null);
-  const [checking, setChecking] = useState(true);
-  const [checkError, setCheckError] = useState<string | null>(null);
-
-  const loadPublishCheck = useCallback(async () => {
-    const response = await fetch(`/api/projects/${project.id}/publish-check`, { cache: "no-store" });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload.error ?? "Could not run pre-publish checks.");
-    return payload as PublishCheckReport;
-  }, [project.id]);
+  const [scanNumber, setScanNumber] = useState(0);
+  const building = isBuilding || project.status === "building";
+  const publishing = isPublishing || project.status === "publishing";
+  const canCheck = canPublish && Boolean(project.sandboxId) && !building && !publishing;
+  // A build or rejected publish request can invalidate a pass before the project timestamp refreshes.
+  const scanKey = useMemo(() => canCheck ? {
+    id: project.id, updatedAt: project.updatedAt, hasUnpublishedChanges, scanNumber,
+  } : null, [canCheck, project.id, project.updatedAt, hasUnpublishedChanges, scanNumber]);
+  const [scan, setScan] = useState<{ key: typeof scanKey; report?: PublishCheckReport; error?: string } | null>(null);
+  const current = scanKey && scan?.key === scanKey ? scan : null;
+  const checkReport = current?.report;
+  const checkError = current?.error;
+  const checking = canCheck && !current;
 
   useEffect(() => {
-    let active = true;
-    loadPublishCheck()
-      .then((report) => {
-        if (!active) return;
-        setCheckReport(report);
-        setCheckError(null);
+    if (!scanKey) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setScan({ key: scanKey, error: "The check took too long. Check your connection and try again." });
+    }, 30_000);
+    fetch(`/api/projects/${scanKey.id}/publish-check`, { cache: "no-store", signal })
+      .then(async (response) => {
+        if (response.status === 401) {
+          if (!signal.aborted) setScan({ key: scanKey, error: "Sign in again, then retry the checks." });
+          return;
+        }
+        const payload = await response.json().catch(() => null);
+        if (!response.ok || typeof payload?.readyToPublish !== "boolean" ||
+          !Number.isInteger(payload.checkedFileCount) || !Array.isArray(payload.securityIssues) || !Array.isArray(payload.seoIssues)) {
+          throw new Error("Incomplete check");
+        }
+        if (!signal.aborted) setScan({ key: scanKey, report: payload });
       })
-      .catch((err) => {
-        if (!active) return;
-        setCheckError(err instanceof Error ? err.message : "Could not run pre-publish checks.");
+      .catch(() => {
+        if (!signal.aborted) setScan({ key: scanKey, error: "Could not verify all saved files and secrets. Review Cloud settings and try again." });
       })
-      .finally(() => {
-        if (active) setChecking(false);
-      });
+      .finally(() => window.clearTimeout(timeout));
     return () => {
-      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
     };
-  }, [hasUnpublishedChanges, isBuilding, loadPublishCheck]);
+  }, [scanKey]);
 
-  async function rescanPublishChecks() {
-    setChecking(true);
-    setCheckError(null);
-    try {
-      setCheckReport(await loadPublishCheck());
-    } catch (err) {
-      setCheckError(err instanceof Error ? err.message : "Could not run pre-publish checks.");
-    } finally {
-      setChecking(false);
-    }
-  }
-  const publishing = isPublishing || project.status === "publishing";
   const published = Boolean(project.publishedAt);
   const slugFormatValid = slug.length >= 3 && slug.length <= 48 && SLUG_PATTERN.test(slug);
-  const slugReserved = Boolean(publishDomainSuffix) && slugFormatValid && isReservedPublishSlug(slug);
+  const slugReserved = slugFormatValid && isReservedPublishSlug(slug);
   const slugValid = slugFormatValid && !slugReserved;
   const addressChanged = published && project.publishSlug !== null && slug !== project.publishSlug;
-  const blockedReason = !canPublish
-    ? "Build the app first. Publishing needs a working preview."
-    : isBuilding
-      ? "Wait for the current build to finish, then publish."
-      : null;
+  const issues = checkReport ? [...checkReport.securityIssues, ...checkReport.seoIssues] : [];
+  const critical = issues.filter((issue) => issue.severity === "critical");
+  const advisory = issues.filter((issue) => issue.severity !== "critical");
+  const blockedReason = building ? "Wait for the current build to finish, then publish."
+    : !canCheck ? "Build your app before publishing."
+    : checking ? "Checking saved files before publishing…"
+    : !checkReport ? "Run the checks again before publishing."
+    : publishCheckBlockReason(checkReport);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -118,6 +124,8 @@ export function PublishSection({
 
   const status = publishing
     ? { label: "Publishing…", detail: "Building the production version. This can take a few minutes.", dot: "bg-sky-400 animate-pulse motion-reduce:animate-none" }
+    : published && project.status === "error"
+      ? { label: "Last published version", detail: "The latest attempt needs attention. Review the error in chat, then try again.", dot: "bg-amber-400" }
     : published && hasUnpublishedChanges
       ? {
           label: "Published · changes not live yet",
@@ -168,9 +176,13 @@ export function PublishSection({
                   </a>
                   <button
                     type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(publishedUrl);
-                      toast.success("Published link copied.");
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(publishedUrl);
+                        toast.success("Published link copied.");
+                      } catch {
+                        toast.error("Could not copy the address. Select the link and copy it manually.");
+                      }
                     }}
                     aria-label="Copy published link"
                     title="Copy published link"
@@ -275,7 +287,11 @@ export function PublishSection({
                 </p>
               </div>
 
-              {blockedReason ? <p className="mt-3 text-[12px] text-white/50">{blockedReason}</p> : null}
+              {!publishing && blockedReason ? (
+                <p id={`${slugId}-blocked`} role="status" className={cn("mt-3 text-[12px]", checkError || checkReport ? "text-amber-200" : "text-white/65")}>
+                  {blockedReason}
+                </p>
+              ) : null}
 
               <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
                 {published ? (
@@ -296,6 +312,7 @@ export function PublishSection({
                 <button
                   type="submit"
                   disabled={publishing || !slugValid || Boolean(blockedReason)}
+                  aria-describedby={!publishing && blockedReason ? `${slugId}-blocked` : undefined}
                   className="inline-flex h-8 items-center gap-2 rounded-lg bg-white px-3 text-[13px] font-semibold text-black hover:bg-white/85 disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:h-11"
                 >
                   {publishing ? (
@@ -312,15 +329,15 @@ export function PublishSection({
           <div className="mt-4 rounded-lg border border-white/10 bg-white/[0.02] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-[13px] font-medium text-white">Pre-publish Security &amp; SEO readiness</h3>
+                <h3 className="text-[13px] font-medium text-white">Pre-publish checks</h3>
                 <p className="mt-0.5 text-[12px] text-white/45">
-                  Scans source files for exposed secrets, unprotected API routes, metadata, OpenGraph, and crawler files.
+                  Curator checks saved source for security and SEO issues. Only critical findings block publishing.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => void rescanPublishChecks()}
-                disabled={checking}
+                onClick={() => setScanNumber((value) => value + 1)}
+                disabled={!canCheck || checking}
                 className={secondaryButton}
               >
                 {checking ? <PixelLoader /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
@@ -333,17 +350,17 @@ export function PublishSection({
                 <p>{checkError}</p>
                 <button
                   type="button"
-                  onClick={() => void rescanPublishChecks()}
-                  className="mt-2 inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[11.5px] font-semibold text-black hover:bg-white/85 [@media(pointer:coarse)]:h-10"
+                  onClick={() => setScanNumber((value) => value + 1)}
+                  className="mt-2 inline-flex h-8 items-center rounded-md bg-white px-2.5 text-[11.5px] font-semibold text-black hover:bg-white/85 [@media(pointer:coarse)]:h-11"
                 >
                   Try again
                 </button>
               </div>
-            ) : checking && !checkReport ? (
+            ) : checking ? (
               <div className="mt-3 flex items-center gap-2 text-[12px] text-white/50">
                 <PixelLoader /> <span>Scanning project files…</span>
               </div>
-            ) : checkReport ? (
+            ) : checkReport && checkReport.checkedFileCount > 0 ? (
               <div className="mt-3 space-y-3">
                 <div className="grid gap-2 sm:grid-cols-3">
                   <div className="rounded-lg border border-white/[0.07] bg-[#101010] px-3 py-2">
@@ -364,17 +381,32 @@ export function PublishSection({
                   </div>
                 </div>
 
-                {checkReport.securityIssues.length === 0 && checkReport.seoIssues.length === 0 ? (
+                {issues.length === 0 ? (
                   <p className="flex items-center gap-2 text-[12px] text-emerald-300">
                     <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
-                    {checkReport.checkedFileCount > 0
-                      ? `Checked ${checkReport.checkedFileCount} files — no security or SEO issues detected.`
-                      : "Build your app first to run security and SEO checks."}
+                    Checked {checkReport.checkedFileCount} source {checkReport.checkedFileCount === 1 ? "file" : "files"}. No security or SEO issues detected.
                   </p>
                 ) : (
                   <>
-                    <ul className="space-y-2">
-                      {[...checkReport.securityIssues, ...checkReport.seoIssues].map((issue: PublishCheckIssue) => (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className={cn("text-[12px] tabular-nums", critical.length ? "text-amber-200" : "text-white/65")}>
+                        {critical.length
+                          ? `${critical.length} critical ${critical.length === 1 ? "issue" : "issues"} to fix before publishing`
+                          : "These suggestions are optional."}
+                      </p>
+                      {onAskAgent ? (
+                        <button
+                          type="button"
+                          onClick={() => onAskAgent(publishRepairPrompt(issues))}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3 text-[12px] font-semibold text-black hover:bg-white/85 [@media(pointer:coarse)]:h-11"
+                        >
+                          <Sparkles className="size-3.5" aria-hidden="true" />
+                          {critical.length ? "Fix critical issues with Curator" : "Apply suggestions with Curator"}
+                        </button>
+                      ) : null}
+                    </div>
+                    <ul className="space-y-2 [overflow-wrap:anywhere]">
+                      {[...critical, ...advisory].map((issue: PublishCheckIssue) => (
                         <li
                           key={issue.id}
                           className="rounded-lg border border-white/[0.07] bg-[#101010] p-2.5 text-[12px]"
@@ -405,23 +437,6 @@ export function PublishSection({
                       ))}
                     </ul>
 
-                    {onAskAgent ? (
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const items = [...checkReport.securityIssues, ...checkReport.seoIssues]
-                              .map((issue) => `- [${issue.category.toUpperCase()} / ${issue.severity}] ${issue.title}: ${issue.fixHint}`)
-                              .join("\n");
-                            onAskAgent(`Fix these pre-publish Security and SEO findings:\n\n${items}`);
-                          }}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3 text-[12px] font-semibold text-black hover:bg-white/85 [@media(pointer:coarse)]:h-11"
-                        >
-                          <Sparkles className="size-3.5" aria-hidden="true" />
-                          Fix issues with Curator
-                        </button>
-                      </div>
-                    ) : null}
                   </>
                 )}
               </div>

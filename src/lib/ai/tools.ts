@@ -656,7 +656,7 @@ export async function executeAgentTool(
   sandbox: Sandbox,
   name: string,
   rawInput: unknown,
-  options?: { cloudEnabled?: boolean },
+  options?: { cloudEnabled?: boolean; pageRoutes?: readonly string[] },
 ): Promise<ToolExecution> {
   const root = await getProjectRoot(sandbox);
   const fsRoot = getProjectFsRoot();
@@ -1148,8 +1148,14 @@ export async function executeAgentTool(
       root, undefined, budget + 4,
     ).catch(() => null) : null;
     const report = probe?.exitCode === 0 ? parseBrowserProbe(probe.result, secondary) : null;
-    const failedRoutes = results.filter(r => r.errorPage || r.exitCode !== 0 || r.status < 200 || r.status >= 400)
-      .map(({ route, status, errorPage }) => ({ route, status, errorPage }));
+    // A successful API response is valid for a smoke test, but cannot stand in
+    // for a requested page. Redirect destinations are checked in Chromium.
+    const failedRoutes = results.flatMap(({ route, status, errorPage, exitCode, html }) => {
+      const expectedHtml = !html && status >= 200 && status < 300 && options?.pageRoutes?.includes(route);
+      return errorPage || exitCode !== 0 || status < 200 || status >= 400 || expectedHtml
+        ? [{ route, status, errorPage, ...(expectedHtml ? { expectedHtml: true } : {}) }]
+        : [];
+    });
     const browserState = failedRoutes.length || (report && !report.clean) ? "issues" : report ? "clean" : "unavailable";
     return {
       browserVerified: browserState === "clean",

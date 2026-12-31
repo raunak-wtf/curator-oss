@@ -6,6 +6,17 @@ export function rootBuildAttempt(command: string, background: boolean) {
   return Boolean(reusableBuild(command.trim().replace(/^rm\s+-rf\s+\.next\s*&&\s*/, ""), background));
 }
 
+// Shell pipelines and fallback commands can exit zero after a failed build.
+// Only a standalone foreground build in the app root proves this revision.
+export function rootBuildResult(
+  command: string, exitCode: number | null,
+  input: { directory?: unknown; cwd?: unknown; background?: unknown },
+) {
+  const atRoot = [input.directory, input.cwd].every(path => path === undefined || path === "" || path === ".");
+  const attempted = atRoot && rootBuildAttempt(command, Boolean(input.background));
+  return { attempted, passed: attempted && exitCode === 0 };
+}
+
 // Carry only compiler identifiers into checkpoint text, never arbitrary build logs.
 export function compilerIssue(diagnostics: ParsedDiagnostic[]) {
   for (const d of diagnostics) {

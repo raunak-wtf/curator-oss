@@ -3,7 +3,7 @@
 import type { FileContents } from "@pierre/diffs";
 import { Editor, type EditorFactory } from "@pierre/diffs/edit";
 import { EditProvider, File, type FileEditChangeHandler, type FileOptions } from "@pierre/diffs/react";
-import { Save, Search, X } from "lucide-react";
+import { FolderTree, Save, Search, X } from "lucide-react";
 import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { PixelLoader } from "@/components/pixel-loader";
@@ -28,15 +28,18 @@ type CodeWorkbenchProps = {
   /** Snapshots from the latest build, shown as Git status in the tree. */
   latestChanges?: FileChangeSnapshot[];
   selectedPath: string;
+  /** Only intercept Ctrl/Cmd+P when the Code tab is visible. */
+  active?: boolean;
   onSelectPath: (path: string) => void;
   onFilesChange: Dispatch<SetStateAction<ProjectFile[]>>;
 };
 
-export function CodeWorkbench({ projectId, files, latestChanges = [], selectedPath, onSelectPath, onFilesChange }: CodeWorkbenchProps) {
+export function CodeWorkbench({ projectId, files, latestChanges = [], selectedPath, active = true, onSelectPath, onFilesChange }: CodeWorkbenchProps) {
   const fallbackFile = files[0] ?? null;
   const selectedFile = files.find((file) => file.path === selectedPath) ?? fallbackFile;
   const activePath = selectedFile?.path ?? "";
   const [query, setQuery] = useState("");
+  const [mobileFilesOpen, setMobileFilesOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const allPaths = useMemo(() => files.map((file) => file.path).sort((a, b) => a.localeCompare(b)), [files]);
@@ -55,17 +58,21 @@ export function CodeWorkbench({ projectId, files, latestChanges = [], selectedPa
   );
 
   useEffect(() => {
+    if (!active) return;
     const onShortcut = (event: KeyboardEvent) => {
       const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
       if ((event.ctrlKey || event.metaKey) && key === "p") {
         event.preventDefault();
-        searchRef.current?.focus();
-        searchRef.current?.select();
+        setMobileFilesOpen(true);
+        requestAnimationFrame(() => {
+          searchRef.current?.focus();
+          searchRef.current?.select();
+        });
       }
     };
     window.addEventListener("keydown", onShortcut);
     return () => window.removeEventListener("keydown", onShortcut);
-  }, []);
+  }, [active]);
 
   useEffect(() => {
     if (!selectedFile || selectedFile.content !== null) return;
@@ -90,8 +97,13 @@ export function CodeWorkbench({ projectId, files, latestChanges = [], selectedPa
 
   return (
     <EditProvider createEditor={createEditor}>
-      <div className="code-workbench">
-        <ResizableSidebar storageKey="cognix:file-tree-width" className="file-explorer" aria-label="Project files" handleLabel="Resize file tree">
+      <div className="code-workbench relative">
+        <ResizableSidebar
+          storageKey="cognix:file-tree-width"
+          className={mobileFilesOpen ? "file-explorer max-sm:absolute max-sm:inset-y-0 max-sm:left-0 max-sm:z-20 max-sm:!w-[min(280px,84vw)] max-sm:shadow-2xl" : "file-explorer max-sm:!hidden"}
+          aria-label="Project files"
+          handleLabel="Resize file tree"
+        >
           <div className="file-search">
             <Search className="size-3.5" aria-hidden="true" />
             <input
@@ -100,9 +112,10 @@ export function CodeWorkbench({ projectId, files, latestChanges = [], selectedPa
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Escape" && query) {
+                if (event.key === "Escape") {
                   event.preventDefault();
-                  setQuery("");
+                  if (query) setQuery("");
+                  else setMobileFilesOpen(false);
                 }
               }}
               placeholder="Search code"
@@ -110,7 +123,8 @@ export function CodeWorkbench({ projectId, files, latestChanges = [], selectedPa
             />
             {query
               ? <button type="button" onClick={() => setQuery("")} aria-label="Clear code search"><X className="size-3" /></button>
-              : <kbd>Ctrl P</kbd>}
+              : <kbd className="max-sm:hidden">Ctrl P</kbd>}
+            <button type="button" onClick={() => setMobileFilesOpen(false)} aria-label="Close file tree" className="sm:!hidden"><X className="size-3.5" /></button>
           </div>
           <div className="file-tree-host" style={{ position: "relative", flex: "1 1 0%", minHeight: 0 }}>
             {noMatches ? (
@@ -124,13 +138,25 @@ export function CodeWorkbench({ projectId, files, latestChanges = [], selectedPa
                 paths={noMatches ? allPaths : (searchPaths ?? allPaths)}
                 expandAll={searchPaths !== null}
                 selectedPath={activePath}
-                onSelectPath={onSelectPath}
+                onSelectPath={(path) => {
+                  onSelectPath(path);
+                  setMobileFilesOpen(false);
+                }}
                 gitStatus={gitStatus}
                 label={searchPaths ? "Code search results" : "Project file tree"}
               />
             </div>
           </div>
         </ResizableSidebar>
+        {mobileFilesOpen ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Close file tree"
+            onClick={() => setMobileFilesOpen(false)}
+            className="absolute inset-0 z-10 bg-black/50 sm:hidden"
+          />
+        ) : null}
 
         {selectedFile ? (
           <FileEditor
@@ -138,6 +164,8 @@ export function CodeWorkbench({ projectId, files, latestChanges = [], selectedPa
             projectId={projectId}
             file={selectedFile}
             onFilesChange={onFilesChange}
+            onToggleMobileFiles={() => setMobileFilesOpen((open) => !open)}
+            mobileFilesOpen={mobileFilesOpen}
           />
         ) : (
           <section className="code-editor-panel">
@@ -153,10 +181,14 @@ function FileEditor({
   projectId,
   file,
   onFilesChange,
+  onToggleMobileFiles,
+  mobileFilesOpen,
 }: {
   projectId: string;
   file: ProjectFile;
   onFilesChange: Dispatch<SetStateAction<ProjectFile[]>>;
+  onToggleMobileFiles: () => void;
+  mobileFilesOpen: boolean;
 }) {
   const isLoading = file.content === null;
   // The editor owns the document after mount; keep the input object stable so saves don't reset it.
@@ -211,10 +243,21 @@ function FileEditor({
       }}
     >
       <div className="code-tabbar">
-        <span className="code-tab" title={file.path}>
-          {file.path}
-          {isDirty ? <span className="code-tab-dirty" aria-label="Unsaved changes" /> : null}
-        </span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleMobileFiles}
+            aria-expanded={mobileFilesOpen}
+            aria-label={mobileFilesOpen ? "Hide project files" : "Show project files"}
+            className="grid size-8 shrink-0 place-items-center rounded-md text-white/65 hover:bg-white/[0.08] hover:text-white sm:hidden [@media(pointer:coarse)]:size-11"
+          >
+            <FolderTree className="size-4" aria-hidden="true" />
+          </button>
+          <span className="code-tab" title={file.path}>
+            {file.path}
+            {isDirty ? <span className="code-tab-dirty" aria-label="Unsaved changes" /> : null}
+          </span>
+        </div>
         <div className="flex items-center gap-1">
           {lineCount ? <span className="code-line-count">{lineCount} {lineCount === 1 ? "line" : "lines"}</span> : null}
           <button type="button" className="save-code-button" onClick={() => void saveFile()} disabled={!isDirty || isSaving || isLoading} title="Save (Ctrl S)">

@@ -38,6 +38,8 @@ export const browserProbe = `
     page.on("response", res => { if (res.status() >= 400) failedRequests++; });
     const layouts = [];
     const visibleContent = () => {
+      // A redirect to JSON or plain text can produce a visible browser <pre>.
+      if (document.contentType !== "text/html") return false;
       const visible = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
         !el.closest("nextjs-portal,script,style,noscript,template,[hidden]");
       const onscreen = rect => rect.width > 0 && rect.height > 0 && rect.right > 0 &&

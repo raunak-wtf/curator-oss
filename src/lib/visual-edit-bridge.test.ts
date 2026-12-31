@@ -31,6 +31,8 @@ describe("visual edit bridge installation", () => {
     expect(source).toContain('"href", "src"');
     expect(source).toContain('"console_entry"');
     expect(source).toContain('"unhandledrejection"');
+    expect(source).toContain('data.type === "navigate"');
+    expect(source).toContain('params.delete("__cognix_preview_grant")');
     expect(source).not.toContain('getAttribute("value")');
     expect(source).not.toContain("outerHTML");
   });

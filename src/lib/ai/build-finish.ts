@@ -29,13 +29,28 @@ export function shouldRecheckBuild(state: {
 
 const route = z.string().max(250).regex(/^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\/?)?$/);
 
+function isPagePath(path: string) {
+  return route.safeParse(path).success && !/^\/(?:api|_next)(?:\/|$)/.test(path);
+}
+
 /** Keep explicit page lists independent of the agent's proposed verification scope. */
 export function requestedPages(prompt: string) {
   const paths = new Set<string>();
-  for (const match of prompt.matchAll(/^[ \t]*(?:required[ \t]+)?(?:pages|routes)[ \t]*:[ \t]*([^\r\n]+)/gim)) {
-    for (const item of match[1].replace(/\.$/, "").split(/,\s*|\s+and\s+/i)) {
-      const path = item.trim().replace(/^`|`$/g, "");
-      if (route.safeParse(path).success && !/^\/(?:api|_next)(?:\/|$)/.test(path)) paths.add(path);
+  let inList = false;
+  for (const line of prompt.split(/\r?\n/)) {
+    // Require a label at a sentence boundary. "Remove routes:" and "API routes:"
+    // must never cause additional page requests.
+    const header = line.trim().match(/(?:^|[.!?;]\s+)(?:#{1,6}\s+)?(?:\*\*)?(?:required\s+)?(?:pages|routes)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*)$/i);
+    const match = header ?? (inList ? line.match(/^\s*(?:[-*+]|\d+[.)])\s+(.+)$/) : null);
+    if (!match) {
+      if (line.trim()) inList = false;
+      continue;
+    }
+    inList = true;
+    const list = match[1].split(/[.!?]\s+/, 1)[0];
+    for (const item of list.split(/,\s*(?:and\s+)?|\s+and\s+/i)) {
+      const path = item.trim().split(/\s+/, 1)[0].replace(/\.$/, "").replace(/^`|`$/g, "");
+      if (isPagePath(path)) paths.add(path);
     }
   }
   return [...paths];
@@ -53,10 +68,15 @@ const request = z.object({
 }).strict();
 
 export function verificationRoutes(changedPaths: ReadonlySet<string>, requested: Iterable<string>) {
-  const routes = new Set(["/", ...requested]);
+  const routes = new Set(["/"]);
+  for (const path of requested) if (isPagePath(path)) routes.add(path);
   for (const file of changedPaths) {
     const page = file.replace(/\/\([^/]+\)(?=\/)/g, "").match(/^(?:src\/)?app(\/.*)\/page\.[jt]sx?$/);
-    if (page && route.safeParse(page[1]).success) routes.add(page[1]);
+    if (page && isPagePath(page[1])) routes.add(page[1]);
+    const legacy = file.match(/^(?:src\/)?pages(\/.*)\.[jt]sx?$/)?.[1];
+    if (!legacy || /^\/(?:_app|_document|_error|404|500)$/.test(legacy)) continue;
+    const path = legacy.replace(/\/index$/, "") || "/";
+    if (isPagePath(path)) routes.add(path);
   }
   return [...routes];
 }
@@ -78,8 +98,8 @@ export function finishRequest(batch: {
   const parsed = request.safeParse(input);
   if (!parsed.success || !rootBuildAttempt(parsed.data.command, false)) return null;
   const routes = verificationRoutes(changedPaths, [...batch.requested ?? [], ...parsed.data.finish.routes]);
-  if (routes.length > 10) return null;
-  return { summary: parsed.data.finish.summary, routes: [...routes] };
+  // The model input is capped at ten. The runner probes the union in batches.
+  return { summary: parsed.data.finish.summary, routes };
 }
 
 export async function verifyFinish(

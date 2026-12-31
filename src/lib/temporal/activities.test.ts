@@ -5,7 +5,8 @@ import { runAgent } from "@/lib/ai/runner";
 import { readAgentCheckpoint, getAgentRun, getLatestAgentRunEvent, updateAgentRun, appendAgentRunEvent, createMessage } from "@/lib/store";
 import type { AgentRun, AgentRunEvent } from "@/lib/types";
 
-vi.mock("@temporalio/activity", () => ({ heartbeat: vi.fn(), Context: { current: () => ({ log: { info: vi.fn() } }) } }));
+const context = vi.hoisted(() => ({ cancellationSignal: new AbortController().signal, log: { info: vi.fn() } }));
+vi.mock("@temporalio/activity", () => ({ heartbeat: vi.fn(), Context: { current: () => context } }));
 vi.mock("@/lib/ai/runner", () => ({ runAgent: vi.fn() }));
 vi.mock("@/lib/daytona", () => ({}));
 vi.mock("@/lib/dns", () => ({}));
@@ -88,6 +89,33 @@ describe("failed run message", () => {
       input: { attachmentIds: [], skillNames: [] } } as unknown as AgentRun;
     vi.mocked(getAgentRun).mockResolvedValueOnce(run).mockResolvedValue({ ...run, attempt: 1 });
     vi.mocked(updateAgentRun).mockResolvedValue({ ...run, attempt: 1 });
+  });
+
+  it("stops at the next agent event when Temporal delivers cancellation", async () => {
+    const controller = new AbortController();
+    context.cancellationSignal = controller.signal;
+    vi.mocked(runAgent).mockImplementationOnce(async ({ emit }) => {
+      controller.abort(new Error("CANCELLED"));
+      await emit({ type: "status", label: "Writing another file" });
+      throw new Error("Unexpected work after cancellation");
+    });
+    try {
+      await expect(executeAgentRunActivity({ runId: "run" })).rejects.toThrow("CANCELLED");
+      expect(appendAgentRunEvent).toHaveBeenCalledExactlyOnceWith("run", {
+        type: "error", message: expect.stringMatching(/cancelled/i),
+      });
+      expect(updateAgentRun).toHaveBeenCalledWith("run", expect.objectContaining({ status: "cancelled" }));
+    } finally {
+      context.cancellationSignal = new AbortController().signal;
+    }
+  });
+
+  it("allows redelivery if writing the terminal status fails", async () => {
+    vi.mocked(runAgent).mockRejectedValue(new Error("boom"));
+    vi.mocked(updateAgentRun).mockResolvedValueOnce({ attempt: 1 } as AgentRun)
+      .mockRejectedValueOnce(new Error("temporary storage failure"));
+    await expect(executeAgentRunActivity({ runId: "run" })).rejects.toThrow("temporary storage failure");
+    expect(appendAgentRunEvent).toHaveBeenCalledTimes(1);
   });
 
   it("stores the validated continuation record from the thrown error", async () => {

@@ -4,6 +4,8 @@ import { deployPublishedApp, stopPublishedApp } from "@/lib/daytona";
 import { verifyProjectDomains } from "@/lib/dns";
 import { domainView, isReservedPublishSlug } from "@/lib/domains";
 import { errorResponse, notFound } from "@/lib/http";
+import { checkSavedProject } from "@/lib/publish-preflight";
+import { publishCheckBlockReason } from "@/lib/publish-state";
 import { publishedAppUrl } from "@/lib/publish-url";
 import {
   cancelPublishProjectWorkflow,
@@ -95,6 +97,9 @@ export async function POST(request: Request, context: Context) {
     if (!project.sandboxId) {
       return Response.json({ error: "Build the app successfully before publishing it." }, { status: 409 });
     }
+    if (project.status === "building") {
+      return Response.json({ error: "Wait for the current build to finish, then publish." }, { status: 409 });
+    }
     const { slug } = publishSchema.parse(await request.json());
     if (isReservedPublishSlug(slug)) {
       return Response.json({ error: "That subdomain is reserved. Choose another address." }, { status: 409 });
@@ -111,6 +116,9 @@ export async function POST(request: Request, context: Context) {
         { status: 202 },
       );
     }
+
+    const blocked = publishCheckBlockReason(await checkSavedProject(project.id));
+    if (blocked) return Response.json({ error: blocked }, { status: 409 });
 
     const queued = await updateProject(project.id, viewer.id, {
       ...(project.publishedAt ? {} : { publishSlug: slug }),

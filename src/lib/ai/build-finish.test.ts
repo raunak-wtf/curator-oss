@@ -45,7 +45,28 @@ it("probes explicitly requested pages even when the agent skipped their files", 
   const requested = requestedPages("Required routes: /, /team, /team/about.\nPages: /api/reset, //other, /../x, /a?b");
   expect(requested).toEqual(["/", "/team", "/team/about"]);
   expect(finishRequest({ ...batch, requested })?.routes).toContain("/team");
-  expect(finishRequest({ ...batch, requested: Array.from({ length: 11 }, (_, i) => "/" + i) })).toBeNull();
+});
+
+it("keeps required pages from inline briefs and Markdown lists in the verification plan", () => {
+  const prompt = "Create a travel site. Pages: / and /journeys. Include a link from home to /journeys.\n" +
+    "**Required routes:**\n- `/checkout` — payment form\n- /confirmed\n- /checkout\n" +
+    "API routes: /secret, /api/payment.\n- /not-a-page\nRemove routes: /obsolete";
+  expect(requestedPages(prompt)).toEqual(["/", "/journeys", "/checkout", "/confirmed"]);
+  expect(requestedPages("Pages:\n1. /shop\n2. /shop/cart\n3. /_next/dev\n4. //external")).toEqual(["/shop", "/shop/cart"]);
+});
+
+it("preserves the union of required and changed pages across ten-page probe batches", () => {
+  const requested = Array.from({ length: 11 }, (_, i) => "/" + i);
+  const finish = finishRequest({ ...batch, requested });
+  expect(finish?.routes).toEqual(["/", ...requested, "/contact", "/services", "/pricing"]);
+  const tooMany = { ...command, finish: { ...command.finish, routes: requested } };
+  expect(finishRequest({ ...batch, calls: [call("run_command", tooMany)], savedWrites: 0 })).toBeNull();
+});
+
+it("covers static Pages Router entries without probing framework internals or API handlers", () => {
+  const files = new Set(["src/pages/index.tsx", "pages/help/index.tsx", "src/pages/blog/post.jsx", "pages/api/checkout.ts",
+    "pages/blog/[slug].tsx", "pages/_app.tsx", "pages/_document.tsx", "pages/_error.tsx", "pages/404.tsx", "pages/500.tsx"]);
+  expect(verificationRoutes(files, ["/api/login", "/_next/dev"])).toEqual(["/", "/help", "/blog/post"]);
 });
 
 it("retains grouped static pages on rechecks without inventing dynamic paths", () => {

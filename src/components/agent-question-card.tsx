@@ -219,7 +219,7 @@ export function AgentQuestionCard({
     );
   }
 
-  const pill = "inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold transition-colors [@media(pointer:coarse)]:h-11";
+  const pill = "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12.5px] font-semibold transition-colors [@media(pointer:coarse)]:h-11";
 
   return (
     <div

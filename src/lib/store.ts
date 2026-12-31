@@ -1631,19 +1631,21 @@ export async function createAgentRun(input: {
   id?: string;
   projectId: string;
   ownerId: string;
-  userMessageId: string | null;
   temporalWorkflowId: string;
   mode: "build" | "plan" | "security";
   input: AgentRunInput;
   reservedCreditsHundredths: number;
-}): Promise<AgentRun> {
+} & (
+  | { userMessageId: string | null; userMessage?: never }
+  | { userMessage: Pick<Message, "content" | "metadata">; userMessageId?: never }
+)): Promise<AgentRun> {
   const id = input.id ?? crypto.randomUUID();
   const now = new Date();
   const run: AgentRun = {
     id,
     projectId: input.projectId,
     ownerId: input.ownerId,
-    userMessageId: input.userMessageId,
+    userMessageId: input.userMessage ? crypto.randomUUID() : input.userMessageId,
     temporalWorkflowId: input.temporalWorkflowId,
     temporalRunId: null,
     status: "queued",
@@ -1661,24 +1663,50 @@ export async function createAgentRun(input: {
 
   if (!db) {
     memory.agentRuns ??= [];
+    if (memory.agentRuns.some(item => item.projectId === run.projectId && ACTIVE_AGENT_RUN_STATUSES.includes(item.status))) {
+      throw new Error("A build is already running for this project.");
+    }
+    if (input.userMessage && run.userMessageId) {
+      memory.messages.push({
+        id: run.userMessageId, projectId: run.projectId, role: "user",
+        ...structuredClone(input.userMessage), createdAt: run.createdAt,
+      });
+    }
     memory.agentRuns.push(run);
     return structuredClone(run);
   }
 
-  const [row] = await db
-    .insert(agentRuns)
-    .values({
-      id: run.id,
-      projectId: run.projectId,
-      ownerId: run.ownerId,
-      userMessageId: run.userMessageId,
-      temporalWorkflowId: run.temporalWorkflowId,
-      status: run.status,
-      mode: run.mode,
-      input: run.input,
-      reservedCreditsHundredths: run.reservedCreditsHundredths,
-    })
-    .returning();
+  const values = {
+    id: run.id,
+    projectId: run.projectId,
+    ownerId: run.ownerId,
+    userMessageId: run.userMessageId,
+    temporalWorkflowId: run.temporalWorkflowId,
+    status: run.status,
+    mode: run.mode,
+    input: run.input,
+    reservedCreditsHundredths: run.reservedCreditsHundredths,
+  };
+  if (input.userMessage && run.userMessageId) {
+    // One PostgreSQL statement means losing the active-project unique-index race
+    // rolls back the submitted prompt too. No phantom prompt enters the winner's history.
+    const prompt = db.$with("submitted_prompt").as(db.insert(messages).values({
+      id: run.userMessageId, projectId: run.projectId, role: "user",
+      content: input.userMessage.content, metadata: input.userMessage.metadata,
+    }).returning({ id: messages.id }));
+    try {
+      const [row] = await db.with(prompt).insert(agentRuns).values({
+        ...values, userMessageId: sql`(SELECT id FROM ${prompt})`,
+      }).returning();
+      return mapAgentRun(row);
+    } catch (error) {
+      // The HTTP driver may retry after a committed write whose response was lost.
+      const committed = await getAgentRun(run.id, run.ownerId).catch(() => null);
+      if (committed?.projectId === run.projectId && committed.userMessageId === run.userMessageId) return committed;
+      throw error;
+    }
+  }
+  const [row] = await db.insert(agentRuns).values(values).returning();
   return mapAgentRun(row);
 }
 

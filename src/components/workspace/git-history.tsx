@@ -111,7 +111,7 @@ export function GitHistory({
     <section aria-labelledby="git-history-heading" className="mt-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h3 id="git-history-heading" className="text-[14px] font-semibold text-white">
+          <h3 id="git-history-heading" tabIndex={-1} className="text-[14px] font-semibold text-white">
             History
           </h3>
           <p className="mt-1 text-[12.5px] text-white/45">

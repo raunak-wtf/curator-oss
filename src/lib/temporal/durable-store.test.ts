@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/db", () => ({ db: null, isDatabaseConfigured: false }));
+vi.mock("@/lib/ai/runner", () => ({}));
+vi.mock("@/lib/daytona", () => ({}));
+vi.mock("@/lib/dns", () => ({}));
 
 globalThis.__cognixMemoryStore = {
   repositoryCache: new Map(),
@@ -28,14 +31,17 @@ const {
   createMessage,
   createProject,
   getActiveAgentRunForProject,
+  getAgentRun,
   getLatestAgentRunEvent,
   listAgentRunEvents,
+  listMessages,
   listUserCreditUsage,
   recordCreditUsage,
   releaseRunHold,
   requestAgentRunCancellation,
   updateAgentRun,
 } = await import("@/lib/store");
+const { finalizeAgentRunFailureActivity } = await import("./activities");
 
 const memory = globalThis.__cognixMemoryStore!;
 const viewer = { id: "temporal-owner", email: "temporal@example.com", emailVerified: true, name: "Owner" };
@@ -80,9 +86,9 @@ describe("durable agent run store", () => {
     await expect(getActiveAgentRunForProject(project.id, viewer.id)).resolves.toBeNull();
   });
 
-  it("marks active runs for cancellation", async () => {
+  async function queuedBuild() {
     const project = await createProject(viewer, "Build a chat app");
-    const run = await createAgentRun({
+    return createAgentRun({
       projectId: project.id,
       ownerId: viewer.id,
       userMessageId: null,
@@ -91,9 +97,86 @@ describe("durable agent run store", () => {
       input: { attachmentIds: [], visualSelections: [], skillNames: [], approvalMode: "auto", chatMode: "build" },
       reservedCreditsHundredths: 50,
     });
+  }
+
+  it("marks active runs for cancellation", async () => {
+    const run = await queuedBuild();
     await expect(requestAgentRunCancellation(run.id, viewer.id)).resolves.toMatchObject({
       status: "cancel_requested",
     });
+  });
+
+  it("keeps the winning prompt and no orphan messages when memory submissions race", async () => {
+    const project = await createProject(viewer, "Build one chat");
+    const submit = (content: string) => createAgentRun({
+      projectId: project.id, ownerId: viewer.id, temporalWorkflowId: crypto.randomUUID(), mode: "build",
+      input: { attachmentIds: [], visualSelections: [], skillNames: [], approvalMode: "auto", chatMode: "build" },
+      userMessage: { content, metadata: { source: "test" } }, reservedCreditsHundredths: 50,
+    });
+    const results = await Promise.allSettled([submit("First"), submit("Second")]);
+    expect(results.map(result => result.status)).toEqual(["fulfilled", "rejected"]);
+    const active = await getActiveAgentRunForProject(project.id, viewer.id);
+    expect(await listMessages(project.id)).toMatchObject([
+      { id: active!.userMessageId, role: "user", content: "First", metadata: { source: "test" } },
+    ]);
+    await updateAgentRun(active!.id, { status: "completed" });
+    await submit("Next");
+    expect(await listMessages(project.id)).toHaveLength(2);
+  });
+
+  it.each(["queued", "running", "cancel_requested"] as const)(
+    "closes a %s run after worker exhaustion exactly once and releases its reservation",
+    async status => {
+      const run = await queuedBuild();
+      await updateAgentRun(run.id, { status, attempt: status === "running" ? 3 : 0 });
+      const input = { runId: run.id, cancelled: false };
+      const expected = status === "cancel_requested" ? "cancelled" : "failed";
+      expect(await finalizeAgentRunFailureActivity(input)).toBe(expected);
+      expect(await finalizeAgentRunFailureActivity(input)).toBe(expected);
+      expect(await getAgentRun(run.id)).toMatchObject({ status: expected, completedAt: expect.any(String) });
+      expect(await getActiveAgentRunForProject(run.projectId, viewer.id)).toBeNull();
+      const events = await listAgentRunEvents(run.id);
+      expect(events).toHaveLength(1);
+      expect(events[0].event.type).toBe("error");
+      expect(await listMessages(run.projectId)).toMatchObject([
+        { role: "assistant", metadata: { error: true, agentRunId: run.id } },
+      ]);
+      expect(await listUserCreditUsage(viewer.id)).toMatchObject([{ id: run.id, creditsHundredths: 0 }]);
+    },
+  );
+
+  it("honors a Temporal cancellation before the activity has started", async () => {
+    const run = await queuedBuild();
+    await finalizeAgentRunFailureActivity({ runId: run.id, cancelled: true });
+    expect(await getAgentRun(run.id)).toMatchObject({ status: "cancelled", error: null });
+    expect(await getLatestAgentRunEvent(run.id)).toMatchObject({ event: { message: expect.stringMatching(/cancelled/i) } });
+  });
+
+  it("keeps a committed result when cancellation races the final status write", async () => {
+    const run = await queuedBuild();
+    await appendAgentRunEvent(run.id, { type: "done", messageId: "result", incompleteBuild: true });
+    await requestAgentRunCancellation(run.id, viewer.id);
+    expect(await finalizeAgentRunFailureActivity({ runId: run.id, cancelled: true })).toBe("completed");
+    expect(await listAgentRunEvents(run.id)).toHaveLength(1);
+    expect(await listMessages(run.projectId)).toHaveLength(0);
+    expect(await listUserCreditUsage(viewer.id)).toHaveLength(0);
+  });
+
+  it("does not duplicate a persisted failure or reverse a settled charge on redelivery", async () => {
+    const run = await queuedBuild();
+    await appendAgentRunEvent(run.id, { type: "error", message: "Retry this build." });
+    await createMessage(run.projectId, "assistant", "Retry this build.", { error: true, agentRunId: run.id });
+    await recordCreditUsage({
+      idempotencyKey: run.id, userId: viewer.id, projectId: run.projectId, messageId: null, mode: "build",
+      complexityTier: "standard", promptTokens: 20, completionTokens: 10, totalTokens: 30,
+      turns: 1, toolCalls: 2, filesChanged: 0, commandsRun: 1, cloudActions: 0, durationMs: 1200,
+      creditsHundredths: 15, reservedHundredths: 50, description: "Partial work",
+    });
+    await finalizeAgentRunFailureActivity({ runId: run.id, cancelled: false });
+    expect(await listMessages(run.projectId)).toHaveLength(1);
+    expect(await listAgentRunEvents(run.id)).toHaveLength(1);
+    expect(await getAgentRun(run.id)).toMatchObject({ status: "failed", error: "Retry this build." });
+    expect(await listUserCreditUsage(viewer.id)).toMatchObject([{ creditsHundredths: 15 }]);
   });
 
   it("releases a reservation only once on duplicate delivery", async () => {

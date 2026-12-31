@@ -4,9 +4,43 @@ import {
   applyExactEdit,
   applyTransactionalEdits,
   detectCloudStorageWarnings,
+  executeAgentTool,
   isPrivateNetworkAddress,
   projectRelativePath,
 } from "./tools";
+
+describe("preview verification", () => {
+  const layouts = [390, 768, 1440].map(width => ({
+    width, overflow: 0, hasContent: true, missingAlt: 0, brokenImages: 0,
+  }));
+  const project = { mode: "build" } as Parameters<typeof executeAgentTool>[0];
+  const sandbox = {
+    getWorkDir: async () => "/home/test",
+    process: {
+      executeCommand: async (cmd: string) => {
+        if (!cmd.startsWith("curl ")) {
+          return { exitCode: 0, result: JSON.stringify({ layouts, errors: 0, failedRequests: 0 }) };
+        }
+        const html = cmd.includes("3000/'");
+        return { exitCode: 0, result: "HTTP/1.1 200 OK\r\nContent-Type: " +
+          (html ? "text/html\r\n\r\n<h1>Welcome</h1>" : "application/json\r\n\r\n{}") };
+      },
+    },
+  } as unknown as Parameters<typeof executeAgentTool>[1];
+
+  it("blocks a JSON-only required page even when the homepage renders at every width", async () => {
+    const routes = ["/", "/checkout"];
+    const result = await executeAgentTool(project, sandbox, "inspect_preview", { routes }, { pageRoutes: routes });
+    expect(result.browserState).toBe("issues");
+    expect(JSON.parse(result.output).failedRoutes).toMatchObject([{ route: "/checkout", expectedHtml: true }]);
+  });
+
+  it("still accepts a JSON response from a separate API smoke test", async () => {
+    const routes = ["/", "/api/health"];
+    const result = await executeAgentTool(project, sandbox, "inspect_preview", { routes }, { pageRoutes: ["/"] });
+    expect(result.browserState).toBe("clean");
+  });
+});
 
 describe("agent tool contract", () => {
   it("exposes discovery, editing, terminal, process, preview, and web tools", () => {
@@ -160,7 +194,7 @@ it("searches a single source file from the project root", async () => {
       return { exitCode: 0, result: "src/components/travel.tsx:1:export function Trip()" };
     } },
   };
-  const result = await executeAgentTool({ mode: "code" } as Parameters<typeof executeAgentTool>[0],
+  const result = await executeAgentTool({ mode: "build" } as Parameters<typeof executeAgentTool>[0],
     sandbox as unknown as Parameters<typeof executeAgentTool>[1], "search_files",
     { query: "Trip", directory: "src/components/travel.tsx" });
   expect(calls[0][1]).toBe("/work/app");

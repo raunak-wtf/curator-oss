@@ -227,7 +227,7 @@ export function VisualEditInspector({
             aria-selected={tab === "element"}
             onClick={() => setTab("element")}
             className={cn(
-              "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 [@media(pointer:coarse)]:h-10",
+              "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 [@media(pointer:coarse)]:h-11",
               tab === "element" ? "bg-white/[0.12] text-white" : "text-white/55 hover:text-white",
             )}
           >
@@ -243,7 +243,7 @@ export function VisualEditInspector({
               if (!themeTokens.length && !loadingTheme) void loadTheme();
             }}
             className={cn(
-              "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 [@media(pointer:coarse)]:h-10",
+              "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 [@media(pointer:coarse)]:h-11",
               tab === "theme" ? "bg-white/[0.12] text-white" : "text-white/55 hover:text-white",
             )}
           >
@@ -306,7 +306,7 @@ export function VisualEditInspector({
                 <select
                   value={findActivePreset(classValue, FONT_SIZE_PRESETS)}
                   onChange={(e) => updateElementClasses(swapTailwindGroup(classValue, FONT_SIZE_PRESETS, e.target.value))}
-                  className="mt-0.5 h-8 w-full rounded-md border border-white/[0.1] bg-[#111111] px-1.5 text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-10"
+                  className="mt-0.5 h-8 w-full rounded-md border border-white/[0.1] bg-[#111111] px-1.5 text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-11"
                 >
                   <option value="">Auto</option>
                   {FONT_SIZE_PRESETS.filter(Boolean).map((item) => (
@@ -319,7 +319,7 @@ export function VisualEditInspector({
                 <select
                   value={findActivePreset(classValue, FONT_WEIGHT_PRESETS)}
                   onChange={(e) => updateElementClasses(swapTailwindGroup(classValue, FONT_WEIGHT_PRESETS, e.target.value))}
-                  className="mt-0.5 h-8 w-full rounded-md border border-white/[0.1] bg-[#111111] px-1.5 text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-10"
+                  className="mt-0.5 h-8 w-full rounded-md border border-white/[0.1] bg-[#111111] px-1.5 text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-11"
                 >
                   <option value="">Auto</option>
                   {FONT_WEIGHT_PRESETS.filter(Boolean).map((item) => (
@@ -332,7 +332,7 @@ export function VisualEditInspector({
                 <select
                   value={findActivePreset(classValue, RADIUS_PRESETS)}
                   onChange={(e) => updateElementClasses(swapTailwindGroup(classValue, RADIUS_PRESETS, e.target.value))}
-                  className="mt-0.5 h-8 w-full rounded-md border border-white/[0.1] bg-[#111111] px-1.5 text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-10"
+                  className="mt-0.5 h-8 w-full rounded-md border border-white/[0.1] bg-[#111111] px-1.5 text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-11"
                 >
                   <option value="">Auto</option>
                   {RADIUS_PRESETS.filter(Boolean).map((item) => (
@@ -345,7 +345,7 @@ export function VisualEditInspector({
                 <select
                   value={findActivePreset(classValue, PADDING_PRESETS)}
                   onChange={(e) => updateElementClasses(swapTailwindGroup(classValue, PADDING_PRESETS, e.target.value))}
-                  className="mt-0.5 h-8 w-full rounded-md border border-white/[0.1] bg-[#111111] px-1.5 text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-10"
+                  className="mt-0.5 h-8 w-full rounded-md border border-white/[0.1] bg-[#111111] px-1.5 text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-11"
                 >
                   <option value="">Auto</option>
                   {PADDING_PRESETS.filter(Boolean).map((item) => (
@@ -384,7 +384,7 @@ export function VisualEditInspector({
                     }
                     onAskAiInstead(`For the selected <${primary.tagName}> element, ${parts.join(" and ")}.`);
                   }}
-                  className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-md bg-white px-2.5 text-[11.5px] font-semibold text-black hover:bg-white/85 [@media(pointer:coarse)]:h-10"
+                  className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-md bg-white px-2.5 text-[11.5px] font-semibold text-black hover:bg-white/85 [@media(pointer:coarse)]:h-11"
                 >
                   <Sparkles className="size-3" aria-hidden="true" />
                   Apply with AI
@@ -441,7 +441,7 @@ export function VisualEditInspector({
                         aria-label={`Color picker for ${token.name}`}
                         value={normalizeSixHex(token.value)}
                         onChange={(event) => updateTokenValue(index, event.target.value)}
-                        className="size-7 shrink-0 cursor-pointer rounded border border-white/15 bg-transparent p-0.5"
+                        className="size-8 shrink-0 cursor-pointer rounded border border-white/15 bg-transparent p-0.5 [@media(pointer:coarse)]:size-11"
                       />
                     ) : null}
                     <input
@@ -450,7 +450,7 @@ export function VisualEditInspector({
                       value={token.value}
                       onChange={(event) => updateTokenValue(index, event.target.value)}
                       spellCheck={false}
-                      className="h-7 min-w-0 flex-1 rounded-md border border-white/[0.1] bg-[#111111] px-2 font-mono text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-10"
+                      className="h-8 min-w-0 flex-1 rounded-md border border-white/[0.1] bg-[#111111] px-2 font-mono text-[11.5px] text-white outline-none focus:border-white/35 [@media(pointer:coarse)]:h-11"
                     />
                   </div>
                 ))}

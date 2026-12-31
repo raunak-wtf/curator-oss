@@ -15,9 +15,13 @@ beforeAll(async () => {
   await pg.exec(`
     CREATE TABLE users (id text primary key);
     CREATE TABLE projects (id uuid primary key);
-    CREATE TABLE agent_runs (id uuid primary key, attempt int, status text);
+    CREATE TABLE messages (
+      id uuid primary key, project_id uuid references projects(id), role text, content text,
+      metadata jsonb, created_at timestamptz default now()
+    );
     INSERT INTO users VALUES ('owner');
   `);
+  await pg.exec(readFileSync("drizzle/0013_temporal_durable_runs.sql", "utf8"));
   for (const statement of IDEMPOTENT_SCHEMA_PATCHES) {
     if (/^CREATE TABLE IF NOT EXISTS "(user_subscriptions|credit_usage_events|agent_checkpoints|pending_credit_settlements)"/.test(statement)) {
       await pg.exec(statement);
@@ -50,7 +54,10 @@ it("rolls back a failed posting, reconciles it and ignores duplicate delivery", 
 
 it("fences stale and cancelled checkpoint writes in PostgreSQL", async () => {
   const id = crypto.randomUUID();
-  await pg.query("INSERT INTO agent_runs VALUES ($1, 2, 'running')", [id]);
+  const projectId = crypto.randomUUID();
+  await pg.query("INSERT INTO projects VALUES ($1)", [projectId]);
+  await pg.query(`INSERT INTO agent_runs (id, project_id, owner_id, temporal_workflow_id, mode, input, attempt, status)
+    VALUES ($1, $2, 'owner', 'stale-checkpoint', 'build', '{}', 2, 'running')`, [id, projectId]);
   await store.saveAgentCheckpoint(id, 2, "ready", "encrypted");
   await expect(store.saveAgentCheckpoint(id, 1, "executing", null)).rejects.toThrow(/superseded/);
   expect(await store.readAgentCheckpoint(id)).toMatchObject({ phase: "ready", payload: "encrypted" });
@@ -59,4 +66,24 @@ it("fences stale and cancelled checkpoint writes in PostgreSQL", async () => {
   await expect(store.saveAgentCheckpoint(id, 2, "ready", "late")).rejects.toThrow(/cancelled/);
   await store.clearAgentCheckpoint(id);
   expect(await store.readAgentCheckpoint(id)).toBeNull();
+});
+
+it("commits only the winning prompt when two PostgreSQL submissions race", async () => {
+  const projectId = crypto.randomUUID();
+  await pg.query("INSERT INTO projects VALUES ($1)", [projectId]);
+  const submit = (content: string) => store.createAgentRun({
+    projectId, ownerId: "owner", temporalWorkflowId: crypto.randomUUID(), mode: "build",
+    input: { attachmentIds: [], visualSelections: [], skillNames: [], approvalMode: "auto", chatMode: "build" },
+    userMessage: { content, metadata: { source: "test" } }, reservedCreditsHundredths: 50,
+  });
+  const results = await Promise.allSettled([submit("First prompt"), submit("Second prompt")]);
+  expect(results.filter(result => result.status === "rejected")).toHaveLength(1);
+  const active = await store.getActiveAgentRunForProject(projectId, "owner");
+  expect(active?.userMessageId).toBeTruthy();
+  expect(await store.listMessages(projectId)).toMatchObject([
+    { id: active!.userMessageId, role: "user", content: expect.stringMatching(/prompt$/), metadata: { source: "test" } },
+  ]);
+  await store.updateAgentRun(active!.id, { status: "completed" });
+  await submit("Next prompt");
+  expect(await store.listMessages(projectId)).toHaveLength(2);
 });
